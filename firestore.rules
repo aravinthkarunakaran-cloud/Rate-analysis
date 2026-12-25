@@ -1,0 +1,416 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalStringList(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is list
+        && data[key].size() <= maxLen
+        && (data[key].size() == 0 || data[key][0] is string)
+      );
+    }
+
+    function isValidOptionalMapList(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is list
+        && data[key].size() <= maxLen
+        && (data[key].size() == 0 || data[key][0] is map)
+      );
+    }
+
+    // Master Gate: fetch parent workspace doc to verify live membership (or legacy personal owner)
+    function workspaceDoc(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn() && (
+        (workspaceDoc(workspaceId).data.keys().hasAny(['memberIds'])
+          && request.auth.uid in workspaceDoc(workspaceId).data.memberIds)
+        || (workspaceId == request.auth.uid
+          && workspaceDoc(workspaceId).data.ownerId == request.auth.uid)
+      );
+    }
+
+    function isDocMemberOrInvited(data) {
+      return isSignedIn() && (
+        ('memberIds' in data && request.auth.uid in data.memberIds)
+        || (isVerified() && 'invitedEmails' in data && userEmailLower() != '' && userEmailLower() in data.invitedEmails)
+        || (!('memberIds' in data) && data.ownerId == request.auth.uid)
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'memberIds', 'invitedEmails', 'companyName',
+          'currencyCode', 'currencySymbol', 'decimalPrecision',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'memberIds', 'invitedEmails', 'companyName',
+          'companyAddress', 'defaultPreparedBy', 'defaultReportTitle',
+          'currencyCode', 'currencySymbol', 'decimalPrecision',
+          'includeSignatureBlock', 'signatureLabels', 'defaultMarkups',
+          'lastBackupAt', 'hasImportedWorkingSheet', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.memberIds is list
+        && data.memberIds.size() >= 1 && data.memberIds.size() <= 50
+        && data.memberIds[0] is string
+        && data.ownerId in data.memberIds
+        && data.invitedEmails is list
+        && data.invitedEmails.size() <= 50
+        && (data.invitedEmails.size() == 0 || data.invitedEmails[0] is string)
+        && data.companyName is string && data.companyName.size() <= 160
+        && isValidOptionalString(data, 'companyAddress', 300)
+        && isValidOptionalString(data, 'defaultPreparedBy', 120)
+        && isValidOptionalString(data, 'defaultReportTitle', 160)
+        && data.currencyCode is string && data.currencyCode.size() >= 1 && data.currencyCode.size() <= 10
+        && data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 10
+        && data.decimalPrecision is int && data.decimalPrecision >= 0 && data.decimalPrecision <= 6
+        && (!('includeSignatureBlock' in data) || data.includeSignatureBlock is bool)
+        && (!('hasImportedWorkingSheet' in data) || data.hasImportedWorkingSheet is bool)
+        && isValidOptionalString(data, 'lastBackupAt', 64)
+        && isValidOptionalStringList(data, 'signatureLabels', 5)
+        && isValidOptionalMapList(data, 'defaultMarkups', 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMaterial(data, materialId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'materialCode', 'name', 'specification',
+          'category', 'unit', 'baseRate', 'gstPercent', 'supplier',
+          'brand', 'remarks', 'customFields', 'rateHistory',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'materialCode', 'name', 'specification',
+          'category', 'unit', 'baseRate', 'gstPercent', 'supplier',
+          'brand', 'remarks', 'customFields', 'rateHistory',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == materialId
+        && isValidId(data.id)
+        && data.materialCode is string && data.materialCode.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.specification is string && data.specification.size() <= 1200
+        && data.category is string && data.category.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+        && data.baseRate is number && data.baseRate >= 0
+        && data.gstPercent is number && data.gstPercent >= 0 && data.gstPercent <= 100
+        && data.supplier is string && data.supplier.size() <= 160
+        && data.brand is string && data.brand.size() <= 120
+        && data.remarks is string && data.remarks.size() <= 600
+        && data.customFields is map
+        && data.rateHistory is list && data.rateHistory.size() <= 100
+        && (data.rateHistory.size() == 0 || data.rateHistory[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLabour(data, labourId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'labourCode', 'description', 'trade',
+          'unit', 'baseRate', 'productivity', 'rateBasis',
+          'contractor', 'remarks', 'customFields', 'rateHistory',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'labourCode', 'description', 'trade',
+          'unit', 'baseRate', 'productivity', 'rateBasis',
+          'contractor', 'remarks', 'customFields', 'rateHistory',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == labourId
+        && isValidId(data.id)
+        && data.labourCode is string && data.labourCode.size() <= 64
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && data.trade is string && data.trade.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+        && data.baseRate is number && data.baseRate >= 0
+        && data.productivity is number && data.productivity >= 0
+        && data.rateBasis in ['Per Hour', 'Per Day', 'Per Unit', 'Per Shift', 'Lump Sum']
+        && data.contractor is string && data.contractor.size() <= 160
+        && data.remarks is string && data.remarks.size() <= 600
+        && data.customFields is map
+        && data.rateHistory is list && data.rateHistory.size() <= 100
+        && (data.rateHistory.size() == 0 || data.rateHistory[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnalysis(data, analysisId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'analysisCode', 'itemDescription', 'specification',
+          'projectName', 'projectLocation', 'unit', 'analysisQuantity',
+          'analysisDate', 'revisionNumber', 'preparedBy', 'status',
+          'remarks', 'rows', 'markups', 'revisions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'analysisCode', 'itemDescription', 'specification',
+          'projectName', 'projectLocation', 'unit', 'analysisQuantity',
+          'analysisDate', 'revisionNumber', 'preparedBy', 'status',
+          'remarks', 'rows', 'markups', 'revisions',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == analysisId
+        && isValidId(data.id)
+        && data.analysisCode is string && data.analysisCode.size() <= 64
+        && data.itemDescription is string && data.itemDescription.size() <= 400
+        && data.specification is string && data.specification.size() <= 2000
+        && data.projectName is string && data.projectName.size() <= 200
+        && data.projectLocation is string && data.projectLocation.size() <= 160
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+        && data.analysisQuantity is number && data.analysisQuantity >= 0
+        && data.analysisDate is string && data.analysisDate.size() <= 32
+        && data.revisionNumber is string && data.revisionNumber.size() <= 24
+        && data.preparedBy is string && data.preparedBy.size() <= 120
+        && data.status in ['Draft', 'Completed', 'Archived']
+        && data.remarks is string && data.remarks.size() <= 1000
+        && data.rows is list && data.rows.size() <= 200
+        && (data.rows.size() == 0 || data.rows[0] is map)
+        && data.markups is list && data.markups.size() <= 40
+        && (data.markups.size() == 0 || data.markups[0] is map)
+        && data.revisions is list && data.revisions.size() <= 50
+        && (data.revisions.size() == 0 || data.revisions[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomColumn(data, columnId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'scope', 'name', 'dataType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'scope', 'name', 'dataType',
+          'dropdownOptions', 'calcRule', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == columnId
+        && isValidId(data.id)
+        && data.scope in ['material', 'labour', 'analysis']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.dataType in ['text', 'number', 'currency', 'percentage', 'date', 'dropdown']
+        && isValidOptionalStringList(data, 'dropdownOptions', 50)
+        && (!('calcRule' in data) || data.calcRule in [
+          'informational', 'add_fixed_to_row', 'add_percent_to_row',
+          'subtract_percent_from_row', 'multiply_qty_percent'
+        ])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isInvitedSelfJoin() {
+      return isVerified()
+        && 'invitedEmails' in existing()
+        && userEmailLower() != ''
+        && userEmailLower() in existing().invitedEmails
+        && !('memberIds' in existing() && request.auth.uid in existing().memberIds)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+        && incoming().memberIds is list
+        && incoming().memberIds.size() <= 50
+        && request.auth.uid in incoming().memberIds
+        && incoming().memberIds.size() == existing().memberIds.size() + 1
+        && incoming().memberIds.hasAll(existing().memberIds)
+        && incoming().updatedAt == request.time;
+    }
+
+    function isOwnerWorkspaceUpdate() {
+      return isVerified()
+        && isOwner(existing().ownerId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberIds', 'invitedEmails', 'companyName', 'companyAddress',
+          'defaultPreparedBy', 'defaultReportTitle', 'currencyCode',
+          'currencySymbol', 'decimalPrecision', 'includeSignatureBlock',
+          'signatureLabels', 'defaultMarkups', 'lastBackupAt',
+          'hasImportedWorkingSheet', 'updatedAt'
+        ]);
+    }
+
+    function isMemberSettingsUpdate() {
+      return isVerified()
+        && 'memberIds' in existing()
+        && request.auth.uid in existing().memberIds
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'companyAddress', 'defaultPreparedBy',
+          'defaultReportTitle', 'currencyCode', 'currencySymbol',
+          'decimalPrecision', 'includeSignatureBlock', 'signatureLabels',
+          'defaultMarkups', 'lastBackupAt', 'hasImportedWorkingSheet', 'updatedAt'
+        ]);
+    }
+
+    // --- Collection Rules ---
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isDocMemberOrInvited(existing());
+      allow list: if isDocMemberOrInvited(existing());
+      allow create: if isVerified()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().memberIds.size() == 1
+        && incoming().memberIds[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) && (
+        isOwnerWorkspaceUpdate()
+        || isMemberSettingsUpdate()
+        || isInvitedSelfJoin()
+      );
+      allow delete: if false;
+
+      match /materials/{materialId} {
+        allow get: if isValidId(workspaceId) && isValidId(materialId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(materialId)
+          && isWorkspaceMember(workspaceId)
+          && isValidMaterial(incoming(), materialId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(materialId)
+          && isWorkspaceMember(workspaceId)
+          && isValidMaterial(incoming(), materialId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'materialCode', 'name', 'specification', 'category', 'unit',
+            'baseRate', 'gstPercent', 'supplier', 'brand', 'remarks',
+            'customFields', 'rateHistory', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(materialId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /labour/{labourId} {
+        allow get: if isValidId(workspaceId) && isValidId(labourId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(labourId)
+          && isWorkspaceMember(workspaceId)
+          && isValidLabour(incoming(), labourId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(labourId)
+          && isWorkspaceMember(workspaceId)
+          && isValidLabour(incoming(), labourId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'labourCode', 'description', 'trade', 'unit', 'baseRate',
+            'productivity', 'rateBasis', 'contractor', 'remarks',
+            'customFields', 'rateHistory', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(labourId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /analyses/{analysisId} {
+        allow get: if isValidId(workspaceId) && isValidId(analysisId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(analysisId)
+          && isWorkspaceMember(workspaceId)
+          && isValidAnalysis(incoming(), analysisId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(analysisId)
+          && isWorkspaceMember(workspaceId)
+          && isValidAnalysis(incoming(), analysisId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'analysisCode', 'itemDescription', 'specification', 'projectName',
+            'projectLocation', 'unit', 'analysisQuantity', 'analysisDate',
+            'revisionNumber', 'preparedBy', 'status', 'remarks',
+            'rows', 'markups', 'revisions', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(analysisId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /customColumns/{columnId} {
+        allow get: if isValidId(workspaceId) && isValidId(columnId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(columnId)
+          && isWorkspaceMember(workspaceId)
+          && isValidCustomColumn(incoming(), columnId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(columnId)
+          && isWorkspaceMember(workspaceId)
+          && isValidCustomColumn(incoming(), columnId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'scope', 'name', 'dataType', 'dropdownOptions', 'calcRule', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(columnId) && isWorkspaceMember(workspaceId);
+      }
+    }
+  }
+}

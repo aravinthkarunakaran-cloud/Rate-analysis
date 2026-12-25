@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Shared workspace configuration, branding, currency, default markups, and authorized Google team members.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array", "description": "Bounded list (<= 50) of authorized Firebase Auth UIDs." },
+        "invitedEmails": { "type": "array", "description": "Bounded list (<= 50) of lowercase verified Google emails allowed to self-join." },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "companyAddress": { "type": "string", "maxLength": 300 },
+        "defaultPreparedBy": { "type": "string", "maxLength": 120 },
+        "defaultReportTitle": { "type": "string", "maxLength": 160 },
+        "currencyCode": { "type": "string", "maxLength": 10 },
+        "currencySymbol": { "type": "string", "maxLength": 10 },
+        "decimalPrecision": { "type": "integer" },
+        "includeSignatureBlock": { "type": "boolean" },
+        "signatureLabels": { "type": "array" },
+        "defaultMarkups": { "type": "array" },
+        "lastBackupAt": { "type": "string", "maxLength": 64 },
+        "hasImportedWorkingSheet": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberIds", "invitedEmails", "companyName", "currencyCode", "currencySymbol", "decimalPrecision", "createdAt", "updatedAt"]
+    },
+    "MaterialRecord": {
+      "title": "MaterialRecord",
+      "description": "Centralized reusable material rate item with history and custom field values.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "materialCode": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "specification": { "type": "string", "maxLength": 1200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "baseRate": { "type": "number" },
+        "gstPercent": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "remarks": { "type": "string", "maxLength": 600 },
+        "customFields": { "type": "object" },
+        "rateHistory": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "materialCode", "name", "unit", "baseRate", "gstPercent", "createdAt", "updatedAt"]
+    },
+    "LabourRecord": {
+      "title": "LabourRecord",
+      "description": "Centralized reusable labour rate item with trade, productivity, history, and custom fields.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "labourCode": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "trade": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "baseRate": { "type": "number" },
+        "productivity": { "type": "number" },
+        "rateBasis": { "type": "string", "enum": ["Per Hour", "Per Day", "Per Unit", "Per Shift", "Lump Sum"] },
+        "contractor": { "type": "string", "maxLength": 160 },
+        "remarks": { "type": "string", "maxLength": 600 },
+        "customFields": { "type": "object" },
+        "rateHistory": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "labourCode", "description", "unit", "baseRate", "rateBasis", "createdAt", "updatedAt"]
+    },
+    "RateAnalysisRecord": {
+      "title": "RateAnalysisRecord",
+      "description": "Interior fit-out rate analysis sheet containing resource breakdown rows, markups, and revision snapshots.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "analysisCode": { "type": "string", "maxLength": 64 },
+        "itemDescription": { "type": "string", "maxLength": 400 },
+        "specification": { "type": "string", "maxLength": 2000 },
+        "projectName": { "type": "string", "maxLength": 200 },
+        "projectLocation": { "type": "string", "maxLength": 160 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "analysisQuantity": { "type": "number" },
+        "analysisDate": { "type": "string", "maxLength": 32 },
+        "revisionNumber": { "type": "string", "maxLength": 24 },
+        "preparedBy": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Draft", "Completed", "Archived"] },
+        "remarks": { "type": "string", "maxLength": 1000 },
+        "rows": { "type": "array" },
+        "markups": { "type": "array" },
+        "revisions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "analysisCode", "unit", "analysisQuantity", "status", "rows", "markups", "createdAt", "updatedAt"]
+    },
+    "CustomColumnDefinition": {
+      "title": "CustomColumnDefinition",
+      "description": "User-defined custom column schema for material, labour, or analysis tables.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["material", "labour", "analysis"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dataType": { "type": "string", "enum": ["text", "number", "currency", "percentage", "date", "dropdown"] },
+        "dropdownOptions": { "type": "array" },
+        "calcRule": { "type": "string", "enum": ["informational", "add_fixed_to_row", "add_percent_to_row", "subtract_percent_from_row", "multiply_qty_percent"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "scope", "name", "dataType", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{userId}": {
+      "schema": { "$ref": "WorkspaceSettings" },
+      "description": "Owner-scoped workspace metadata and settings for cross-device sync."
+    },
+    "/workspaces/{userId}/materials/{materialId}": {
+      "schema": { "$ref": "MaterialRecord" },
+      "description": "Owner-scoped Material Rate Library records."
+    },
+    "/workspaces/{userId}/labour/{labourId}": {
+      "schema": { "$ref": "LabourRecord" },
+      "description": "Owner-scoped Labour Rate Library records."
+    },
+    "/workspaces/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "RateAnalysisRecord" },
+      "description": "Owner-scoped Rate Analysis records with rows, markups, and revision history."
+    },
+    "/workspaces/{userId}/customColumns/{columnId}": {
+      "schema": { "$ref": "CustomColumnDefinition" },
+      "description": "Owner-scoped custom column definitions."
+    }
+  }
+}

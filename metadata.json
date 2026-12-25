@@ -1,0 +1,6 @@
+{
+  "name": "FitOutRate",
+  "description": "Interior fit-out rate analysis, centralized material and labour libraries, revision control, and PDF/Excel costing exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
