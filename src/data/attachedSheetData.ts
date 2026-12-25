@@ -288,7 +288,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'CSV displays OH&P (15%) = ₹95.67 separately while Unit Tender Rate column is ₹637.79 (direct cost). Toggle OH&P ON if you want 15% added to final rate.',
     rows: [
@@ -321,7 +321,8 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: false, basis: 'pct_direct_cost', value: 15, order: 1 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: false, basis: 'pct_direct_cost', value: 15, order: 2 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,
@@ -337,7 +338,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'Exact match with CSV Unit Tender Rate ₹143.28.',
     rows: [
@@ -370,7 +371,8 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,
@@ -386,7 +388,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'Exact match with CSV Unit Tender Rate ₹74.52.',
     rows: [
@@ -419,7 +421,8 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,
@@ -436,7 +439,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'Exact match with CSV Unit Tender Rate ₹150.25.',
     rows: [
@@ -483,7 +486,8 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,
@@ -499,7 +503,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'Imported directly from CSV working sheet.',
     rows: [
@@ -532,7 +536,8 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'OH & Profit (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,
@@ -549,7 +554,7 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
     analysisQuantity: 1,
     analysisDate: '2026-12-25',
     revisionNumber: 'R0',
-    preparedBy: 'Imported from CSV',
+    preparedBy: 'Aravinth',
     status: 'Completed',
     remarks: 'Exact match with CSV Item Rate Inspector: Mat 18.38 (74.7%) | Lab 3.00 (12.2%) | Prime 21.38 | OH 15% 3.21 | Final 24.59.',
     rows: [
@@ -582,8 +587,9 @@ export const ATTACHED_ANALYSES: RateAnalysisRecord[] = [
       },
     ],
     markups: [
-      { id: 'mk_overhead', label: 'Overhead (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
-      { id: 'mk_profit', label: 'Profit (0%)', kind: 'profit', enabled: false, basis: 'pct_running_total', value: 0, order: 2 },
+      { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: true, basis: 'pct_material', value: 3, order: 1 },
+      { id: 'mk_overhead', label: 'Overhead (15%)', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
+      { id: 'mk_profit', label: 'Profit (0%)', kind: 'profit', enabled: false, basis: 'pct_running_total', value: 0, order: 3 },
     ],
     createdAt: IMPORT_TIME,
     updatedAt: IMPORT_TIME,

@@ -43,7 +43,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   companyName: 'FitOutRate Quantity Surveyors',
   companyAddress: '',
   companyLogoDataUrl: '',
-  defaultPreparedBy: 'Senior Quantity Surveyor',
+  defaultPreparedBy: 'Aravinth',
   defaultReportTitle: 'Interior Fit-Out Rate Analysis',
   currencyCode: 'INR',
   currencySymbol: '₹',

@@ -25,9 +25,9 @@ export const DEFAULT_MARKUP_RULES: MarkupRule[] = [
     id: 'mk_transport',
     label: 'Transportation & Handling',
     kind: 'transport',
-    enabled: false,
+    enabled: true,
     basis: 'pct_material',
-    value: 2,
+    value: 3,
     order: 2,
   },
   {
@@ -58,6 +58,94 @@ export const DEFAULT_MARKUP_RULES: MarkupRule[] = [
     order: 5,
   },
 ];
+
+/**
+ * Ensures a Transport 3% markup rule exists and is enabled by default.
+ * Upgrades untouched legacy disabled 2% defaults to enabled 3%.
+ */
+export function ensureDefaultTransportMarkup(markups: MarkupRule[]): {
+  markups: MarkupRule[];
+  changed: boolean;
+} {
+  const list = (markups || []).map((m) => ({ ...m }));
+  const existingIdx = list.findIndex(
+    (m) => m.kind === 'transport' || m.id === 'mk_transport' || /transport/i.test(m.label)
+  );
+
+  if (existingIdx !== -1) {
+    const existing = list[existingIdx];
+    const isLegacyDefault = !existing.enabled && (existing.value === 2 || existing.value === 0);
+    if (isLegacyDefault) {
+      list[existingIdx] = {
+        ...existing,
+        enabled: true,
+        value: 3,
+        basis: existing.basis || 'pct_material',
+      };
+      return { markups: list, changed: true };
+    }
+    return { markups: list, changed: false };
+  }
+
+  const transportRule: MarkupRule = {
+    id: 'mk_transport',
+    label: 'Transportation & Handling',
+    kind: 'transport',
+    enabled: true,
+    basis: 'pct_material',
+    value: 3,
+    order: 1,
+  };
+
+  // Insert right before overhead/profit/tax rules when present
+  const insertAt = list.findIndex(
+    (m) => m.kind === 'overhead' || m.kind === 'profit' || m.kind === 'tax'
+  );
+  if (insertAt === -1) {
+    list.push(transportRule);
+  } else {
+    list.splice(insertAt, 0, transportRule);
+  }
+  const reordered = list.map((m, idx) => ({ ...m, order: idx + 1 }));
+  return { markups: reordered, changed: true };
+}
+
+/**
+ * Resolves the analysis-scoped custom column ID used for row-level Wastage %.
+ */
+export function getAnalysisWastageColId(customColumns: CustomColumnDefinition[]): string {
+  const exact = customColumns.find((c) => c.scope === 'analysis' && c.id === 'cc_ra_wastage_pct');
+  if (exact) return exact.id;
+  const matched = customColumns.find(
+    (c) =>
+      c.scope === 'analysis' &&
+      c.calcRule === 'multiply_qty_percent' &&
+      /wastage/i.test(c.name)
+  );
+  return matched ? matched.id : 'cc_ra_wastage_pct';
+}
+
+/**
+ * Reads default Typical Wastage % from a Material Library record.
+ */
+export function getMaterialDefaultWastage(
+  material: MaterialRecord,
+  customColumns: CustomColumnDefinition[]
+): number | null {
+  const fields = material.customFields || {};
+  if (fields.cc_mat_wastage !== undefined && fields.cc_mat_wastage !== '') {
+    const num = toNumeric(fields.cc_mat_wastage, Number.NaN);
+    if (Number.isFinite(num)) return num;
+  }
+  const wastageCol = customColumns.find(
+    (c) => c.scope === 'material' && /wastage/i.test(c.name)
+  );
+  if (wastageCol && fields[wastageCol.id] !== undefined && fields[wastageCol.id] !== '') {
+    const num = toNumeric(fields[wastageCol.id], Number.NaN);
+    if (Number.isFinite(num)) return num;
+  }
+  return null;
+}
 
 function safeRound(value: number, precision = 6): number {
   const factor = Math.pow(10, precision);

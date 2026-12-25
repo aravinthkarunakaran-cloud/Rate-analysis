@@ -30,8 +30,10 @@ import { useApp } from '../../context/AppContext';
 import {
   calculateAnalysis,
   findStaleRows,
+  getAnalysisWastageColId,
   getBasisLabel,
   getCalcRuleLabel,
+  getMaterialDefaultWastage,
 } from '../../utils/calculations';
 import {
   formatCurrency,
@@ -190,7 +192,11 @@ export const RateAnalysisBuilderView: React.FC = () => {
     if (!draft || !isDirty) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      void saveAnalysis(draft, true).then(() => setIsDirty(false));
+      void saveAnalysis(draft, true)
+        .then(() => setIsDirty(false))
+        .catch(() => {
+          // Error already surfaced via toast and cloudError state
+        });
     }, 650);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -216,6 +222,8 @@ export const RateAnalysisBuilderView: React.FC = () => {
   };
 
   const addMaterialRow = (mat: MaterialRecord) => {
+    const wastage = getMaterialDefaultWastage(mat, customColumns);
+    const wastageColId = getAnalysisWastageColId(customColumns);
     const newRow: AnalysisRow = {
       id: generateUid('row'),
       resourceType: 'material',
@@ -228,7 +236,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
       rate: mat.baseRate,
       libraryRateAtLink: mat.baseRate,
       gstPercent: mat.gstPercent,
-      customFields: {},
+      customFields: wastage !== null ? { [wastageColId]: wastage } : {},
     };
     updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }));
   };

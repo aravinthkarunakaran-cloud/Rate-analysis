@@ -64,6 +64,9 @@ function sanitizeMap(obj: unknown): Record<string, string | number> {
  * Preserves Timestamp instances and Firestore FieldValue sentinels.
  */
 function stripUndefinedDeep<T>(value: T): T {
+  if (typeof value === 'number') {
+    return (Number.isFinite(value) ? value : 0) as unknown as T;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
@@ -643,7 +646,14 @@ export const firestoreRepository = {
     const path = `workspaces/${workspaceId}/materials/${id}`;
     try {
       const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      await setDoc(doc(db, path), buildMaterialPayload(ownerId, mat, isCreate, createdAt));
+      const payload = buildMaterialPayload(ownerId, mat, isCreate, createdAt);
+      if (isCreate) {
+        await setDoc(doc(db, path), payload);
+      } else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
@@ -686,7 +696,14 @@ export const firestoreRepository = {
     const path = `workspaces/${workspaceId}/labour/${id}`;
     try {
       const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      await setDoc(doc(db, path), buildLabourPayload(ownerId, lab, isCreate, createdAt));
+      const payload = buildLabourPayload(ownerId, lab, isCreate, createdAt);
+      if (isCreate) {
+        await setDoc(doc(db, path), payload);
+      } else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
@@ -733,7 +750,14 @@ export const firestoreRepository = {
     const path = `workspaces/${workspaceId}/analyses/${id}`;
     try {
       const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      await setDoc(doc(db, path), buildAnalysisPayload(ownerId, ra, isCreate, createdAt));
+      const payload = buildAnalysisPayload(ownerId, ra, isCreate, createdAt);
+      if (isCreate) {
+        await setDoc(doc(db, path), payload);
+      } else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
@@ -780,7 +804,14 @@ export const firestoreRepository = {
     const path = `workspaces/${workspaceId}/customColumns/${id}`;
     try {
       const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      await setDoc(doc(db, path), buildCustomColumnPayload(ownerId, col, isCreate, createdAt));
+      const payload = buildCustomColumnPayload(ownerId, col, isCreate, createdAt);
+      if (isCreate) {
+        await setDoc(doc(db, path), payload);
+      } else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }

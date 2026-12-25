@@ -53,6 +53,7 @@ export const BulkAnalysisImportModal: React.FC<BulkAnalysisImportModalProps> = (
         existingAnalyses: analyses,
         materials,
         labour,
+        customColumns,
         defaultPreparedBy: settings.defaultPreparedBy,
       });
       setFileName(file.name);

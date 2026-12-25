@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { calculateAnalysis, findStaleRows } from './calculations.ts';
+import {
+  calculateAnalysis,
+  ensureDefaultTransportMarkup,
+  findStaleRows,
+  getMaterialDefaultWastage,
+} from './calculations.ts';
 import { calculateCarpentryStorage } from './carpentry.ts';
 import { computeCuttingSchedule } from './cuttingSchedule.ts';
 import { explodeBomProject } from '../services/bomExportService.ts';
@@ -769,12 +774,48 @@ assert.equal(groupedItem.record.rows[0].rate, 72);
 assert.equal(groupedItem.record.rows[0].gstPercent, 18);
 assert.equal(groupedItem.record.rows[1].linkedLibraryId, 'l_orig');
 assert.equal(groupedItem.record.rows[1].rate, 28);
-assert.equal(groupedItem.record.markups.length, 2);
-assert.equal(groupedItem.record.markups[0].value, 15);
-assert.equal(groupedItem.record.markups[1].value, 5);
+assert.equal(groupedItem.record.markups.length, 3);
+assert.equal(groupedItem.record.markups[0].kind, 'transport');
+assert.equal(groupedItem.record.markups[0].enabled, true);
+assert.equal(groupedItem.record.markups[0].value, 3);
+assert.equal(groupedItem.record.markups[1].value, 15);
+assert.equal(groupedItem.record.markups[2].value, 5);
 
 const dupBulkItem = bulkParsed.items.find((i) => i.isDuplicate);
 assert.ok(dupBulkItem);
 assert.match(dupBulkItem.duplicateReason || '', /RA-0500/);
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, and backup tests passed.');
+// 14. Default Transport 3% helper and Material Library default wastage helper
+const missingTr = ensureDefaultTransportMarkup([
+  { id: 'mk_overhead', label: 'Overhead', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 1 },
+]);
+assert.equal(missingTr.changed, true);
+assert.equal(missingTr.markups.length, 2);
+assert.equal(missingTr.markups[0].kind, 'transport');
+assert.equal(missingTr.markups[0].enabled, true);
+assert.equal(missingTr.markups[0].value, 3);
+assert.equal(missingTr.markups[1].order, 2);
+
+const legacyDisabledTr = ensureDefaultTransportMarkup([
+  { id: 'mk_transport', label: 'Transportation & Handling', kind: 'transport', enabled: false, basis: 'pct_material', value: 2, order: 1 },
+]);
+assert.equal(legacyDisabledTr.changed, true);
+assert.equal(legacyDisabledTr.markups[0].enabled, true);
+assert.equal(legacyDisabledTr.markups[0].value, 3);
+
+const alreadyCustomTr = ensureDefaultTransportMarkup([
+  { id: 'mk_transport', label: 'Transport', kind: 'transport', enabled: true, basis: 'pct_direct_cost', value: 5, order: 1 },
+]);
+assert.equal(alreadyCustomTr.changed, false);
+assert.equal(alreadyCustomTr.markups[0].value, 5);
+
+assert.equal(
+  getMaterialDefaultWastage({ ...dupTestMats[0], customFields: { cc_mat_wastage: 7.5 } }, []),
+  7.5
+);
+assert.equal(
+  getMaterialDefaultWastage({ ...dupTestMats[0], customFields: {} }, []),
+  null
+);
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, and backup tests passed.');

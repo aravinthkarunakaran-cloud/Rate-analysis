@@ -24,7 +24,13 @@ import {
   ATTACHED_LABOUR,
   ATTACHED_MATERIALS,
 } from '../data/attachedSheetData';
-import { calculateAnalysis, DEFAULT_MARKUP_RULES } from '../utils/calculations';
+import {
+  calculateAnalysis,
+  DEFAULT_MARKUP_RULES,
+  ensureDefaultTransportMarkup,
+  getAnalysisWastageColId,
+  getMaterialDefaultWastage,
+} from '../utils/calculations';
 import {
   generateNextCode,
   generateUid,
@@ -34,6 +40,97 @@ import {
 } from '../utils/formatters';
 
 export type SaveStatus = 'saved' | 'saving' | 'error';
+
+const LOCAL_DEFAULTS_MIGRATION_KEY = 'fitoutrate_defaults_v2_local';
+const CLOUD_DEFAULTS_MIGRATION_PREFIX = 'fitoutrate_defaults_v2_cloud_';
+
+function applyDefaultsMigration(
+  analyses: RateAnalysisRecord[],
+  materials: MaterialRecord[],
+  customColumns: CustomColumnDefinition[],
+  settings: AppSettings
+): {
+  analyses: RateAnalysisRecord[];
+  changedAnalyses: RateAnalysisRecord[];
+  settings: AppSettings;
+  settingsChanged: boolean;
+} {
+  const today = todayIsoDate();
+  const wastageColId = getAnalysisWastageColId(customColumns);
+  const matById = new Map(materials.map((m) => [m.id, m]));
+  const matByCode = new Map(
+    materials.map((m) => [m.materialCode.trim().toLowerCase(), m])
+  );
+
+  const changedAnalyses: RateAnalysisRecord[] = [];
+  const nextAnalyses = analyses.map((a) => {
+    let changed = false;
+    const tr = ensureDefaultTransportMarkup(a.markups || []);
+    let nextMarkups = a.markups || [];
+    if (tr.changed) {
+      nextMarkups = tr.markups;
+      changed = true;
+    }
+
+    let nextDate = a.analysisDate;
+    if (a.analysisDate !== today) {
+      nextDate = today;
+      changed = true;
+    }
+
+    let nextPreparedBy = a.preparedBy;
+    if (a.preparedBy !== 'Aravinth') {
+      nextPreparedBy = 'Aravinth';
+      changed = true;
+    }
+
+    let rowsChanged = false;
+    const nextRows = (a.rows || []).map((row) => {
+      if (row.resourceType !== 'material') return row;
+      const existingWastage = row.customFields?.[wastageColId];
+      if (existingWastage !== undefined && existingWastage !== '') return row;
+      const linkedMat =
+        (row.linkedLibraryId ? matById.get(row.linkedLibraryId) : undefined) ||
+        (row.linkedLibraryCode
+          ? matByCode.get(row.linkedLibraryCode.trim().toLowerCase())
+          : undefined);
+      if (!linkedMat) return row;
+      const matWastage = getMaterialDefaultWastage(linkedMat, customColumns);
+      if (matWastage === null) return row;
+      rowsChanged = true;
+      return {
+        ...row,
+        customFields: { ...(row.customFields || {}), [wastageColId]: matWastage },
+      };
+    });
+    if (rowsChanged) changed = true;
+
+    if (!changed) return a;
+    const updated: RateAnalysisRecord = {
+      ...a,
+      analysisDate: nextDate,
+      preparedBy: nextPreparedBy,
+      markups: nextMarkups,
+      rows: nextRows,
+      updatedAt: nowIso(),
+    };
+    changedAnalyses.push(updated);
+    return updated;
+  });
+
+  const defTr = ensureDefaultTransportMarkup(settings.defaultMarkups || DEFAULT_MARKUP_RULES);
+  const settingsChanged =
+    defTr.changed || settings.defaultPreparedBy !== 'Aravinth';
+  const nextSettings: AppSettings = settingsChanged
+    ? {
+        ...settings,
+        defaultPreparedBy: 'Aravinth',
+        defaultMarkups: defTr.markups,
+      }
+    : settings;
+
+  return { analyses: nextAnalyses, changedAnalyses, settings: nextSettings, settingsChanged };
+}
 
 export interface ToastMessage {
   id: string;
@@ -276,15 +373,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSettings(seededSettings);
           setActiveAnalysisId((prev) => prev || ATTACHED_ANALYSES[0]?.id || null);
         } else {
+          const alreadyMigrated =
+            typeof window !== 'undefined' &&
+            window.localStorage.getItem(LOCAL_DEFAULTS_MIGRATION_KEY) === '1';
+
+          let finalAnalyses = loaded.analyses;
+          let finalSettings = loaded.settings;
+
+          if (!alreadyMigrated) {
+            const migrated = applyDefaultsMigration(
+              loaded.analyses,
+              loaded.materials,
+              loaded.customColumns,
+              loaded.settings
+            );
+            finalAnalyses = migrated.analyses;
+            finalSettings = migrated.settings;
+            if (migrated.changedAnalyses.length > 0) {
+              await storageRepository.saveAnalysesBulk(migrated.changedAnalyses);
+            }
+            if (migrated.settingsChanged) {
+              await storageRepository.saveSettings(finalSettings);
+            }
+            try {
+              window.localStorage.setItem(LOCAL_DEFAULTS_MIGRATION_KEY, '1');
+            } catch {
+              // ignore storage quota errors
+            }
+          }
+
+          if (cancelled) return;
           setMaterials(loaded.materials);
           setLabour(loaded.labour);
-          setAnalyses(loaded.analyses);
+          setAnalyses(finalAnalyses);
           setCustomColumns(loaded.customColumns);
-          setSettings(loaded.settings);
+          setSettings(finalSettings);
           setActiveAnalysisId((prev) =>
-            prev && loaded.analyses.some((a) => a.id === prev)
+            prev && finalAnalyses.some((a) => a.id === prev)
               ? prev
-              : loaded.analyses[0]?.id || null
+              : finalAnalyses[0]?.id || null
           );
         }
         setLastSavedAt(nowIso());
@@ -413,6 +540,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const first = !gotFirstRa;
             gotFirstRa = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.analyses.length === 0) {
+              const cloudMigKey = `${CLOUD_DEFAULTS_MIGRATION_PREFIX}${wsId}`;
+              const cloudMigrated =
+                typeof window !== 'undefined' && window.localStorage.getItem(cloudMigKey) === '1';
+
+              if (first && items.length > 0 && !cloudMigrated) {
+                const migrated = applyDefaultsMigration(
+                  items,
+                  localRef.current.materials,
+                  localRef.current.customColumns,
+                  localRef.current.settings
+                );
+                try {
+                  window.localStorage.setItem(cloudMigKey, '1');
+                } catch {
+                  // ignore storage errors
+                }
+                if (migrated.changedAnalyses.length > 0 || migrated.settingsChanged) {
+                  setAnalyses(migrated.analyses);
+                  setSettings(migrated.settings);
+                  setActiveAnalysisId((prev) =>
+                    prev && migrated.analyses.some((a) => a.id === prev)
+                      ? prev
+                      : migrated.analyses[0]?.id || null
+                  );
+                  if (migrated.changedAnalyses.length > 0) {
+                    void storageRepository.saveAnalysesBulk(migrated.changedAnalyses).catch(() => {});
+                  }
+                  if (migrated.settingsChanged) {
+                    void storageRepository.saveSettings(migrated.settings).catch(() => {});
+                  }
+                  void firestoreRepository
+                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
+                      materials: [],
+                      labour: [],
+                      analyses: migrated.changedAnalyses,
+                      customColumns: [],
+                      settings: migrated.settings,
+                    })
+                    .catch(() => {});
+                  return;
+                }
+              }
+
               setAnalyses(items);
               setActiveAnalysisId((prev) =>
                 prev && items.some((a) => a.id === prev) ? prev : items[0]?.id || null
@@ -976,8 +1146,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updated: RateAnalysisRecord = { ...record, updatedAt: nowIso() };
       try {
         await storageRepository.saveAnalysis(updated);
-        const wsId = activeWsIdRef.current;
-        if (cloudUser && wsId) await firestoreRepository.saveAnalysis(wsId, cloudUser.uid, updated);
         setAnalyses((prev) => {
           const exists = prev.some((a) => a.id === updated.id);
           if (!exists) return [updated, ...prev];
@@ -985,12 +1153,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .map((a) => (a.id === updated.id ? updated : a))
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         });
-        markSaved();
-        if (!silent) pushToast(`Saved ${updated.analysisCode}`);
       } catch (err) {
         setSaveStatus('error');
-        pushToast('Failed to save rate analysis.', 'error');
+        const msg = err instanceof Error ? err.message : 'Unable to save locally.';
+        pushToast(`Failed to save rate analysis: ${msg}`, 'error');
         throw err;
+      }
+
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        try {
+          await firestoreRepository.saveAnalysis(wsId, cloudUser.uid, updated);
+          setCloudError(null);
+          markSaved();
+          if (!silent) pushToast(`Saved ${updated.analysisCode}`);
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err);
+          let shortReason = raw;
+          try {
+            const parsed = JSON.parse(raw) as { error?: string };
+            if (parsed?.error) shortReason = parsed.error;
+          } catch {
+            // keep raw string
+          }
+          setCloudError(shortReason);
+          setSaveStatus('saved');
+          setLastSavedAt(nowIso());
+          if (!silent) {
+            pushToast(`Saved locally; cloud sync error: ${shortReason}`, 'warning');
+          }
+        }
+      } else {
+        markSaved();
+        if (!silent) pushToast(`Saved ${updated.analysisCode}`);
       }
     },
     [cloudUser, markSaved, pushToast]

@@ -9,7 +9,12 @@ import {
   AnalysisRow,
   ResourceType,
 } from '../types';
-import { calculateAnalysis, getBasisLabel } from '../utils/calculations';
+import {
+  calculateAnalysis,
+  getAnalysisWastageColId,
+  getBasisLabel,
+  getMaterialDefaultWastage,
+} from '../utils/calculations';
 import {
   generateNextCode,
   generateUid,
@@ -589,6 +594,7 @@ export function parseBulkAnalysesFromSpreadsheet(
     existingAnalyses: RateAnalysisRecord[];
     materials: MaterialRecord[];
     labour: LabourRecord[];
+    customColumns?: CustomColumnDefinition[];
     defaultPreparedBy?: string;
   }
 ): BulkAnalysisParseResult {
@@ -687,7 +693,7 @@ export function parseBulkAnalysesFromSpreadsheet(
         preparedBy:
           String(pickCell(rawRow, ['Prepared By', 'Author'])).trim() ||
           ctx.defaultPreparedBy ||
-          '',
+          'Aravinth',
         analysisDate: String(pickCell(rawRow, ['Analysis Date', 'Date'])).trim() || todayIsoDate(),
         overheadPct: ovh,
         profitPct: prof,
@@ -726,6 +732,14 @@ export function parseBulkAnalysesFromSpreadsheet(
       warnings.push(`Row ${rowNum} (${resDesc}): quantity is 0 — please verify after import.`);
     }
 
+    const rowCustomFields: Record<string, string | number> = {};
+    if (matchedMat) {
+      const matWastage = getMaterialDefaultWastage(matchedMat, ctx.customColumns || []);
+      if (matWastage !== null) {
+        rowCustomFields[getAnalysisWastageColId(ctx.customColumns || [])] = matWastage;
+      }
+    }
+
     const rowObj: AnalysisRow = {
       id: generateUid('row'),
       resourceType: resType,
@@ -734,7 +748,7 @@ export function parseBulkAnalysesFromSpreadsheet(
       unit: resUnit,
       quantity: Math.max(0, qtyRaw),
       rate: effectiveRate,
-      customFields: {},
+      customFields: rowCustomFields,
     };
     if (linkedLibraryId !== undefined) rowObj.linkedLibraryId = linkedLibraryId;
     if (linkedLibraryCode !== undefined) rowObj.linkedLibraryCode = linkedLibraryCode;
@@ -761,7 +775,17 @@ export function parseBulkAnalysesFromSpreadsheet(
         : generateNextCode(usedCodes, 'RA');
     usedCodes.push(assignedCode);
 
-    const markups: MarkupRule[] = [];
+    const markups: MarkupRule[] = [
+      {
+        id: 'mk_transport',
+        label: 'Transportation & Handling',
+        kind: 'transport',
+        enabled: true,
+        basis: 'pct_material',
+        value: 3,
+        order: 1,
+      },
+    ];
     if (bucket.overheadPct > 0) {
       markups.push({
         id: 'mk_overhead',
@@ -770,7 +794,7 @@ export function parseBulkAnalysesFromSpreadsheet(
         enabled: true,
         basis: 'pct_direct_cost',
         value: bucket.overheadPct,
-        order: 1,
+        order: 2,
       });
     }
     if (bucket.profitPct > 0) {
@@ -781,7 +805,7 @@ export function parseBulkAnalysesFromSpreadsheet(
         enabled: true,
         basis: 'pct_running_total',
         value: bucket.profitPct,
-        order: 2,
+        order: 3,
       });
     }
 
