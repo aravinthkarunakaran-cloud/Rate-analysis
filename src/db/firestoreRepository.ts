@@ -58,6 +58,30 @@ function sanitizeMap(obj: unknown): Record<string, string | number> {
   return out;
 }
 
+/**
+ * Recursively removes keys with value `undefined` from plain objects so Firestore
+ * setDoc / WriteBatch.set() never throws "Unsupported field value: undefined".
+ * Preserves Timestamp instances and Firestore FieldValue sentinels.
+ */
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    if (value instanceof Timestamp) return value;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export interface WorkspaceMeta {
   workspaceId: string;
   ownerId: string;
@@ -123,7 +147,7 @@ function buildWorkspacePayload(
     signatureLabels: (settings.signatureLabels || ['Prepared By', 'Checked By', 'Approved By'])
       .slice(0, 5)
       .map((s) => clip(s, 60)),
-    defaultMarkups: (settings.defaultMarkups || []).slice(0, 30),
+    defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
     lastBackupAt: clip(settings.lastBackupAt || '', 64),
     hasImportedWorkingSheet: true,
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
@@ -152,7 +176,7 @@ function buildMaterialPayload(
     brand: clip(mat.brand, 120),
     remarks: clip(mat.remarks, 600),
     customFields: sanitizeMap(mat.customFields),
-    rateHistory: (mat.rateHistory || []).slice(0, 100),
+    rateHistory: stripUndefinedDeep((mat.rateHistory || []).slice(0, 100)),
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
   };
@@ -179,7 +203,7 @@ function buildLabourPayload(
     contractor: clip(lab.contractor, 160),
     remarks: clip(lab.remarks, 600),
     customFields: sanitizeMap(lab.customFields),
-    rateHistory: (lab.rateHistory || []).slice(0, 100),
+    rateHistory: stripUndefinedDeep((lab.rateHistory || []).slice(0, 100)),
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
   };
@@ -208,12 +232,14 @@ function buildAnalysisPayload(
     preparedBy: clip(ra.preparedBy, 120),
     status: validStatus.includes(ra.status) ? ra.status : 'Draft',
     remarks: clip(ra.remarks, 1000),
-    rows: (ra.rows || []).slice(0, 200).map((r) => ({
-      ...r,
-      customFields: sanitizeMap(r.customFields),
-    })),
-    markups: (ra.markups || []).slice(0, 40),
-    revisions: (ra.revisions || []).slice(0, 50),
+    rows: (ra.rows || []).slice(0, 200).map((r) =>
+      stripUndefinedDeep({
+        ...r,
+        customFields: sanitizeMap(r.customFields),
+      })
+    ),
+    markups: stripUndefinedDeep((ra.markups || []).slice(0, 40)),
+    revisions: stripUndefinedDeep((ra.revisions || []).slice(0, 50)),
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
   };

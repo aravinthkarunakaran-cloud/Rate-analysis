@@ -726,20 +726,22 @@ export function parseBulkAnalysesFromSpreadsheet(
       warnings.push(`Row ${rowNum} (${resDesc}): quantity is 0 — please verify after import.`);
     }
 
-    bucket.rows.push({
+    const rowObj: AnalysisRow = {
       id: generateUid('row'),
       resourceType: resType,
-      linkedLibraryId,
-      linkedLibraryCode,
       description: resDesc,
       specification: resSpec,
       unit: resUnit,
       quantity: Math.max(0, qtyRaw),
       rate: effectiveRate,
-      libraryRateAtLink,
-      gstPercent: resType === 'material' ? effectiveGst : undefined,
       customFields: {},
-    });
+    };
+    if (linkedLibraryId !== undefined) rowObj.linkedLibraryId = linkedLibraryId;
+    if (linkedLibraryCode !== undefined) rowObj.linkedLibraryCode = linkedLibraryCode;
+    if (libraryRateAtLink !== undefined) rowObj.libraryRateAtLink = libraryRateAtLink;
+    if (resType === 'material') rowObj.gstPercent = effectiveGst;
+
+    bucket.rows.push(rowObj);
   });
 
   const now = nowIso();
