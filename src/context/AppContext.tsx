@@ -27,6 +27,7 @@ import {
 import {
   calculateAnalysis,
   DEFAULT_MARKUP_RULES,
+  DEFAULT_MATERIAL_WASTAGE_PCT,
   ensureDefaultTransportMarkup,
   getAnalysisWastageColId,
   getMaterialDefaultWastage,
@@ -43,6 +44,87 @@ export type SaveStatus = 'saved' | 'saving' | 'error';
 
 const LOCAL_DEFAULTS_MIGRATION_KEY = 'fitoutrate_defaults_v2_local';
 const CLOUD_DEFAULTS_MIGRATION_PREFIX = 'fitoutrate_defaults_v2_cloud_';
+const LOCAL_MAT_WASTAGE_5_KEY = 'fitoutrate_mat_wastage_5_local';
+const CLOUD_MAT_WASTAGE_5_PREFIX = 'fitoutrate_mat_wastage_5_cloud_';
+const CLOUD_RA_WASTAGE_5_PREFIX = 'fitoutrate_ra_wastage_5_cloud_';
+
+function applyMaterialWastage5Migration(
+  materials: MaterialRecord[],
+  analyses: RateAnalysisRecord[],
+  customColumns: CustomColumnDefinition[]
+): {
+  materials: MaterialRecord[];
+  changedMaterials: MaterialRecord[];
+  analyses: RateAnalysisRecord[];
+  changedAnalyses: RateAnalysisRecord[];
+  customColumns: CustomColumnDefinition[];
+  changedColumns: CustomColumnDefinition[];
+} {
+  const matWastageCol =
+    customColumns.find((c) => c.scope === 'material' && c.id === 'cc_mat_wastage') ||
+    customColumns.find((c) => c.scope === 'material' && /wastage/i.test(c.name));
+  const matWastageColId = matWastageCol?.id || 'cc_mat_wastage';
+  const raWastageColId = getAnalysisWastageColId(customColumns);
+
+  const changedColumns: CustomColumnDefinition[] = [];
+  const nextColumns = customColumns.map((c) => {
+    if (c.id === matWastageColId && (c.defaultValue === undefined || c.defaultValue === '' || Number(c.defaultValue) === 0)) {
+      const updatedCol: CustomColumnDefinition = {
+        ...c,
+        defaultValue: DEFAULT_MATERIAL_WASTAGE_PCT,
+        updatedAt: nowIso(),
+      };
+      changedColumns.push(updatedCol);
+      return updatedCol;
+    }
+    return c;
+  });
+
+  const changedMaterials: MaterialRecord[] = [];
+  const nextMaterials = materials.map((m) => {
+    const raw = m.customFields?.[matWastageColId];
+    if (raw !== undefined && raw !== '' && Number(raw) !== 0) return m;
+    const updatedMat: MaterialRecord = {
+      ...m,
+      customFields: { ...(m.customFields || {}), [matWastageColId]: DEFAULT_MATERIAL_WASTAGE_PCT },
+      updatedAt: nowIso(),
+    };
+    changedMaterials.push(updatedMat);
+    return updatedMat;
+  });
+
+  const changedAnalyses: RateAnalysisRecord[] = [];
+  const nextAnalyses = analyses.map((a) => {
+    let rowsChanged = false;
+    const nextRows = (a.rows || []).map((row) => {
+      if (row.resourceType !== 'material') return row;
+      const cur = row.customFields?.[raWastageColId];
+      if (cur !== undefined && cur !== '' && Number(cur) !== 0) return row;
+      rowsChanged = true;
+      return {
+        ...row,
+        customFields: { ...(row.customFields || {}), [raWastageColId]: DEFAULT_MATERIAL_WASTAGE_PCT },
+      };
+    });
+    if (!rowsChanged) return a;
+    const updatedRa: RateAnalysisRecord = {
+      ...a,
+      rows: nextRows,
+      updatedAt: nowIso(),
+    };
+    changedAnalyses.push(updatedRa);
+    return updatedRa;
+  });
+
+  return {
+    materials: nextMaterials,
+    changedMaterials,
+    analyses: nextAnalyses,
+    changedAnalyses,
+    customColumns: nextColumns,
+    changedColumns,
+  };
+}
 
 function applyDefaultsMigration(
   analyses: RateAnalysisRecord[],
@@ -377,14 +459,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             typeof window !== 'undefined' &&
             window.localStorage.getItem(LOCAL_DEFAULTS_MIGRATION_KEY) === '1';
 
+          let finalMaterials = loaded.materials;
           let finalAnalyses = loaded.analyses;
+          let finalColumns = loaded.customColumns;
           let finalSettings = loaded.settings;
 
           if (!alreadyMigrated) {
             const migrated = applyDefaultsMigration(
               loaded.analyses,
-              loaded.materials,
-              loaded.customColumns,
+              finalMaterials,
+              finalColumns,
               loaded.settings
             );
             finalAnalyses = migrated.analyses;
@@ -402,11 +486,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
 
+          const wastage5Migrated =
+            typeof window !== 'undefined' &&
+            window.localStorage.getItem(LOCAL_MAT_WASTAGE_5_KEY) === '1';
+
+          if (!wastage5Migrated) {
+            const w5 = applyMaterialWastage5Migration(
+              finalMaterials,
+              finalAnalyses,
+              finalColumns
+            );
+            finalMaterials = w5.materials;
+            finalAnalyses = w5.analyses;
+            finalColumns = w5.customColumns;
+            if (w5.changedMaterials.length > 0) {
+              await storageRepository.saveMaterialsBulk(w5.changedMaterials);
+            }
+            if (w5.changedAnalyses.length > 0) {
+              await storageRepository.saveAnalysesBulk(w5.changedAnalyses);
+            }
+            if (w5.changedColumns.length > 0) {
+              await Promise.all(w5.changedColumns.map((c) => storageRepository.saveCustomColumn(c)));
+            }
+            try {
+              window.localStorage.setItem(LOCAL_MAT_WASTAGE_5_KEY, '1');
+            } catch {
+              // ignore storage quota errors
+            }
+          }
+
           if (cancelled) return;
-          setMaterials(loaded.materials);
+          setMaterials(finalMaterials);
           setLabour(loaded.labour);
           setAnalyses(finalAnalyses);
-          setCustomColumns(loaded.customColumns);
+          setCustomColumns(finalColumns);
           setSettings(finalSettings);
           setActiveAnalysisId((prev) =>
             prev && finalAnalyses.some((a) => a.id === prev)
@@ -518,6 +631,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const first = !gotFirstMat;
             gotFirstMat = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.materials.length === 0) {
+              const cloudW5Key = `${CLOUD_MAT_WASTAGE_5_PREFIX}${wsId}`;
+              const cloudW5Done =
+                typeof window !== 'undefined' && window.localStorage.getItem(cloudW5Key) === '1';
+
+              if (first && items.length > 0 && !cloudW5Done) {
+                const w5 = applyMaterialWastage5Migration(
+                  items,
+                  [],
+                  localRef.current.customColumns
+                );
+                try {
+                  window.localStorage.setItem(cloudW5Key, '1');
+                } catch {
+                  // ignore storage errors
+                }
+                if (w5.changedMaterials.length > 0 || w5.changedColumns.length > 0) {
+                  setMaterials(w5.materials);
+                  if (w5.changedColumns.length > 0) {
+                    setCustomColumns(w5.customColumns);
+                    void Promise.all(
+                      w5.changedColumns.map((c) => storageRepository.saveCustomColumn(c))
+                    ).catch(() => {});
+                  }
+                  if (w5.changedMaterials.length > 0) {
+                    void storageRepository.saveMaterialsBulk(w5.changedMaterials).catch(() => {});
+                  }
+                  void firestoreRepository
+                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
+                      materials: w5.changedMaterials,
+                      labour: [],
+                      analyses: [],
+                      customColumns: w5.changedColumns,
+                      settings: localRef.current.settings,
+                    })
+                    .catch(() => {});
+                  return;
+                }
+              }
+
               setMaterials(items);
               if (items.length > 0) {
                 void storageRepository.saveMaterialsBulk(items).catch(() => {});
@@ -577,6 +729,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       analyses: migrated.changedAnalyses,
                       customColumns: [],
                       settings: migrated.settings,
+                    })
+                    .catch(() => {});
+                  return;
+                }
+              }
+
+              const cloudRaW5Key = `${CLOUD_RA_WASTAGE_5_PREFIX}${wsId}`;
+              const cloudRaW5Done =
+                typeof window !== 'undefined' && window.localStorage.getItem(cloudRaW5Key) === '1';
+
+              if (first && items.length > 0 && !cloudRaW5Done) {
+                const w5Ra = applyMaterialWastage5Migration(
+                  [],
+                  items,
+                  localRef.current.customColumns
+                );
+                try {
+                  window.localStorage.setItem(cloudRaW5Key, '1');
+                } catch {
+                  // ignore storage errors
+                }
+                if (w5Ra.changedAnalyses.length > 0) {
+                  setAnalyses(w5Ra.analyses);
+                  setActiveAnalysisId((prev) =>
+                    prev && w5Ra.analyses.some((a) => a.id === prev)
+                      ? prev
+                      : w5Ra.analyses[0]?.id || null
+                  );
+                  void storageRepository.saveAnalysesBulk(w5Ra.changedAnalyses).catch(() => {});
+                  void firestoreRepository
+                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
+                      materials: [],
+                      labour: [],
+                      analyses: w5Ra.changedAnalyses,
+                      customColumns: [],
+                      settings: localRef.current.settings,
                     })
                     .catch(() => {});
                   return;

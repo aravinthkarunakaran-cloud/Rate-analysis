@@ -125,6 +125,8 @@ export function getAnalysisWastageColId(customColumns: CustomColumnDefinition[])
   return matched ? matched.id : 'cc_ra_wastage_pct';
 }
 
+export const DEFAULT_MATERIAL_WASTAGE_PCT = 5;
+
 /**
  * Reads default Typical Wastage % from a Material Library record.
  */

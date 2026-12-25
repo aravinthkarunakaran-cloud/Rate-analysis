@@ -11,6 +11,7 @@ import {
 } from '../types';
 import {
   calculateAnalysis,
+  DEFAULT_MATERIAL_WASTAGE_PCT,
   getAnalysisWastageColId,
   getBasisLabel,
   getMaterialDefaultWastage,
@@ -733,11 +734,12 @@ export function parseBulkAnalysesFromSpreadsheet(
     }
 
     const rowCustomFields: Record<string, string | number> = {};
-    if (matchedMat) {
-      const matWastage = getMaterialDefaultWastage(matchedMat, ctx.customColumns || []);
-      if (matWastage !== null) {
-        rowCustomFields[getAnalysisWastageColId(ctx.customColumns || [])] = matWastage;
-      }
+    if (resType === 'material') {
+      const matWastage = matchedMat
+        ? getMaterialDefaultWastage(matchedMat, ctx.customColumns || [])
+        : null;
+      rowCustomFields[getAnalysisWastageColId(ctx.customColumns || [])] =
+        matWastage !== null ? matWastage : DEFAULT_MATERIAL_WASTAGE_PCT;
     }
 
     const rowObj: AnalysisRow = {

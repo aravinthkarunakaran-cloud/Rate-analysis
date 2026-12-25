@@ -7,6 +7,7 @@ import {
 } from '../../types';
 import { Modal } from './Modal';
 import { useApp } from '../../context/AppContext';
+import { DEFAULT_MATERIAL_WASTAGE_PCT } from '../../utils/calculations';
 import {
   findSimilarLabour,
   findSimilarMaterials,
@@ -83,11 +84,22 @@ export const MaterialFormModal: React.FC<MaterialFormModalProps> = ({
       setSupplier('');
       setBrand('');
       setRemarks('');
-      setCustomFields({});
+      const initialFields: Record<string, string | number> = {};
+      for (const col of matCols) {
+        if (col.id === 'cc_mat_wastage' || /wastage/i.test(col.name)) {
+          initialFields[col.id] =
+            col.defaultValue !== undefined && col.defaultValue !== ''
+              ? col.defaultValue
+              : DEFAULT_MATERIAL_WASTAGE_PCT;
+        } else if (col.defaultValue !== undefined && col.defaultValue !== '') {
+          initialFields[col.id] = col.defaultValue;
+        }
+      }
+      setCustomFields(initialFields);
     }
     setRateNote('');
     setError('');
-  }, [open, editing, materials]);
+  }, [open, editing, materials, matCols]);
 
   const similar = useMemo(() => {
     if (!name.trim() && !materialCode.trim()) return [];

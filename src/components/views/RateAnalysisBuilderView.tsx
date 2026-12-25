@@ -29,6 +29,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import {
   calculateAnalysis,
+  DEFAULT_MATERIAL_WASTAGE_PCT,
   findStaleRows,
   getAnalysisWastageColId,
   getBasisLabel,
@@ -222,7 +223,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
   };
 
   const addMaterialRow = (mat: MaterialRecord) => {
-    const wastage = getMaterialDefaultWastage(mat, customColumns);
+    const wastage = getMaterialDefaultWastage(mat, customColumns) ?? DEFAULT_MATERIAL_WASTAGE_PCT;
     const wastageColId = getAnalysisWastageColId(customColumns);
     const newRow: AnalysisRow = {
       id: generateUid('row'),
@@ -236,7 +237,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
       rate: mat.baseRate,
       libraryRateAtLink: mat.baseRate,
       gstPercent: mat.gstPercent,
-      customFields: wastage !== null ? { [wastageColId]: wastage } : {},
+      customFields: { [wastageColId]: wastage },
     };
     updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }));
   };
