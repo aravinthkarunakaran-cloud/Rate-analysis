@@ -747,37 +747,47 @@ export const firestoreRepository = {
       const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [wsInfo.ownerId];
       const invitedEmails = wsMeta?.invitedEmails || [];
 
-      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
-        (b) =>
-          b.set(
-            doc(db, wsPath),
-            buildWorkspacePayload(
-              wsInfo.ownerId,
-              memberIds,
-              invitedEmails,
-              payload.settings,
-              wsInfo.isCreate,
-              wsInfo.createdAt
-            )
-          ),
-      ];
+      // 1. Always commit the parent workspace document FIRST so Firestore security rules
+      //    (which evaluate get(/workspaces/{workspaceId}) against pre-batch state)
+      //    see the workspace and memberIds before any subcollection writes run.
+      await setDoc(
+        doc(db, wsPath),
+        buildWorkspacePayload(
+          wsInfo.ownerId,
+          memberIds,
+          invitedEmails,
+          payload.settings,
+          wsInfo.isCreate,
+          wsInfo.createdAt
+        )
+      );
+
+      // 2. Skip redundant getDoc checks on brand-new workspaces (no child docs exist yet).
+      const resolveChildMeta = (
+        path: string
+      ): Promise<{ isCreate: boolean; createdAt?: Timestamp; ownerId: string }> =>
+        wsInfo.isCreate
+          ? Promise.resolve({ isCreate: true, ownerId: actorUid })
+          : resolveDocMeta(path, actorUid);
 
       const [matMeta, labMeta, raMeta, ccMeta] = await Promise.all([
         Promise.all(
-          payload.materials.map((m) => resolveDocMeta(`${wsPath}/materials/${safeId(m.id)}`, actorUid))
+          payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
         ),
         Promise.all(
-          payload.labour.map((l) => resolveDocMeta(`${wsPath}/labour/${safeId(l.id)}`, actorUid))
+          payload.labour.map((l) => resolveChildMeta(`${wsPath}/labour/${safeId(l.id)}`))
         ),
         Promise.all(
-          payload.analyses.map((a) => resolveDocMeta(`${wsPath}/analyses/${safeId(a.id)}`, actorUid))
+          payload.analyses.map((a) => resolveChildMeta(`${wsPath}/analyses/${safeId(a.id)}`))
         ),
         Promise.all(
           payload.customColumns.map((c) =>
-            resolveDocMeta(`${wsPath}/customColumns/${safeId(c.id)}`, actorUid)
+            resolveChildMeta(`${wsPath}/customColumns/${safeId(c.id)}`)
           )
         ),
       ]);
+
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
       payload.materials.forEach((m, idx) => {
         const meta = matMeta[idx];
