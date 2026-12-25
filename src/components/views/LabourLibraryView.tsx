@@ -69,6 +69,8 @@ export const LabourLibraryView: React.FC = () => {
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<LabourRecord | null>(null);
   const [historyTarget, setHistoryTarget] = useState<LabourRecord | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showBulkDelete, setShowBulkDelete] = useState(false);
 
   const trades = useMemo(
     () => ['All', ...Array.from(new Set(labour.map((l) => l.trade))).sort()],
@@ -123,6 +125,37 @@ export const LabourLibraryView: React.FC = () => {
       setSortKey(key);
       setSortDir('asc');
     }
+  };
+
+  const selectedRecords = useMemo(
+    () => labour.filter((l) => selectedIds.has(l.id)),
+    [labour, selectedIds]
+  );
+  const selectedCount = selectedRecords.length;
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((l) => selectedIds.has(l.id));
+  const someFilteredSelected =
+    filtered.some((l) => selectedIds.has(l.id)) && !allFilteredSelected;
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filtered.forEach((l) => next.delete(l.id));
+      } else {
+        filtered.forEach((l) => next.add(l.id));
+      }
+      return next;
+    });
   };
 
   return (
@@ -239,6 +272,43 @@ export const LabourLibraryView: React.FC = () => {
         </select>
       </div>
 
+      {/* Bulk selection bar */}
+      {selectedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-3 text-teal-900">
+            <span className="font-semibold">{selectedCount} labour record(s) selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-teal-700 hover:underline"
+            >
+              Clear selection
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                exportLabourToFile(selectedRecords, customColumns, 'xlsx');
+                pushToast(`Exported ${selectedRecords.length} selected labour record(s) to Excel.`);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Selected ({selectedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkDelete(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Selected ({selectedCount})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         {filtered.length === 0 ? (
@@ -253,6 +323,18 @@ export const LabourLibraryView: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someFilteredSelected;
+                      }}
+                      onChange={toggleSelectAllFiltered}
+                      className="accent-teal-700"
+                      aria-label="Select all visible labour records"
+                    />
+                  </th>
                   <th className="px-3 py-3 font-semibold whitespace-nowrap">
                     <button type="button" onClick={() => toggleSort('labourCode')} className="inline-flex items-center gap-1 hover:text-slate-900">
                       ID <ArrowUpDown className="h-3 w-3" />
@@ -296,7 +378,19 @@ export const LabourLibraryView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((l) => (
-                  <tr key={l.id} className="hover:bg-slate-50">
+                  <tr
+                    key={l.id}
+                    className={selectedIds.has(l.id) ? 'bg-teal-50/40 hover:bg-teal-50/60' : 'hover:bg-slate-50'}
+                  >
+                    <td className="px-3 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(l.id)}
+                        onChange={() => toggleSelect(l.id)}
+                        className="accent-teal-700"
+                        aria-label={`Select ${l.labourCode}`}
+                      />
+                    </td>
                     <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                       {l.labourCode}
                     </td>
@@ -448,6 +542,20 @@ export const LabourLibraryView: React.FC = () => {
         title="Delete Labour Record?"
         message={`Delete "${deleteTarget?.description ?? ''}" (${deleteTarget?.labourCode ?? ''}) from the Labour Rate Library? Existing rate analyses keep their saved snapshot values.`}
         confirmLabel="Delete Labour"
+      />
+
+      <ConfirmDialog
+        open={showBulkDelete}
+        onCancel={() => setShowBulkDelete(false)}
+        onConfirm={async () => {
+          const ids = selectedRecords.map((l) => l.id);
+          await deleteLabourBulk(ids);
+          setSelectedIds(new Set());
+          setShowBulkDelete(false);
+        }}
+        title={`Delete ${selectedCount} Selected Labour Record(s)?`}
+        message={`Permanently delete ${selectedCount} selected record(s) from the Labour Rate Library? Existing rate analyses keep their saved snapshot values.`}
+        confirmLabel={`Delete ${selectedCount} Record(s)`}
       />
     </div>
   );

@@ -59,6 +59,7 @@ export const MasterRegisterView: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewTarget, setPreviewTarget] = useState<RateAnalysisRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RateAnalysisRecord | null>(null);
+  const [showBulkDelete, setShowBulkDelete] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
 
@@ -145,14 +146,22 @@ export const MasterRegisterView: React.FC = () => {
     });
   };
 
+  const selectedRecords = useMemo(
+    () => analyses.filter((a) => selectedIds.has(a.id)),
+    [analyses, selectedIds]
+  );
+  const selectedCount = selectedRecords.length;
+
   const allOnPageSelected =
     pageItems.length > 0 && pageItems.every((i) => selectedIds.has(i.record.id));
+  const someOnPageSelected =
+    pageItems.some((i) => selectedIds.has(i.record.id)) && !allOnPageSelected;
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((i) => selectedIds.has(i.record.id));
 
   const handleExport = (format: 'xlsx' | 'csv') => {
     const recordsToExport =
-      selectedIds.size > 0
-        ? analyses.filter((a) => selectedIds.has(a.id))
-        : filtered.map((i) => i.record);
+      selectedCount > 0 ? selectedRecords : filtered.map((i) => i.record);
     exportRegisterToExcel(recordsToExport, customColumns, settings, format);
     pushToast(`Exported ${recordsToExport.length} record(s) to ${format.toUpperCase()}.`);
   };
@@ -197,8 +206,8 @@ export const MasterRegisterView: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
-            {selectedIds.size > 0
-              ? `Export Selected (${selectedIds.size})`
+            {selectedCount > 0
+              ? `Export Selected (${selectedCount})`
               : 'Export Register (Excel)'}
           </button>
           <button
@@ -292,6 +301,55 @@ export const MasterRegisterView: React.FC = () => {
         </div>
       </div>
 
+      {/* Bulk selection bar */}
+      {selectedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-teal-900">
+            <span className="font-semibold">{selectedCount} rate analysis record(s) selected</span>
+            {!allFilteredSelected && filtered.length > pageItems.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    filtered.forEach((i) => next.add(i.record.id));
+                    return next;
+                  });
+                }}
+                className="font-medium text-teal-700 hover:underline"
+              >
+                Select all {filtered.length} filtered
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-teal-700 hover:underline"
+            >
+              Clear selection
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExport('xlsx')}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Selected ({selectedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkDelete(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Selected ({selectedCount})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         {pageItems.length === 0 ? (
@@ -307,6 +365,9 @@ export const MasterRegisterView: React.FC = () => {
                     <input
                       type="checkbox"
                       checked={allOnPageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someOnPageSelected;
+                      }}
                       onChange={() => {
                         setSelectedIds((prev) => {
                           const next = new Set(prev);
@@ -355,7 +416,10 @@ export const MasterRegisterView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {pageItems.map(({ record: a, calc, staleCount, isIncomplete }) => (
-                  <tr key={a.id} className="hover:bg-slate-50">
+                  <tr
+                    key={a.id}
+                    className={selectedIds.has(a.id) ? 'bg-teal-50/40 hover:bg-teal-50/60' : 'hover:bg-slate-50'}
+                  >
                     <td className="px-3 py-2.5 text-center">
                       <input
                         type="checkbox"
@@ -586,6 +650,20 @@ export const MasterRegisterView: React.FC = () => {
         title="Delete Rate Analysis?"
         message={`Delete "${deleteTarget?.itemDescription || deleteTarget?.analysisCode}"? Referenced materials and labour records remain intact in your libraries.`}
         confirmLabel="Delete Analysis"
+      />
+
+      <ConfirmDialog
+        open={showBulkDelete}
+        onCancel={() => setShowBulkDelete(false)}
+        onConfirm={async () => {
+          const ids = selectedRecords.map((a) => a.id);
+          await deleteAnalysesBulk(ids);
+          setSelectedIds(new Set());
+          setShowBulkDelete(false);
+        }}
+        title={`Delete ${selectedCount} Selected Rate Analysis(es)?`}
+        message={`Permanently delete ${selectedCount} selected rate analysis record(s) from the Master Register? Referenced materials and labour records remain intact in your libraries.`}
+        confirmLabel={`Delete ${selectedCount} Analysis(es)`}
       />
     </div>
   );

@@ -37,6 +37,7 @@ export const MaterialLibraryView: React.FC = () => {
     settings,
     duplicateMaterial,
     deleteMaterial,
+    deleteMaterialsBulk,
     pushToast,
   } = useApp();
 
@@ -68,6 +69,8 @@ export const MaterialLibraryView: React.FC = () => {
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MaterialRecord | null>(null);
   const [historyTarget, setHistoryTarget] = useState<MaterialRecord | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showBulkDelete, setShowBulkDelete] = useState(false);
 
   const categories = useMemo(
     () => ['All', ...Array.from(new Set(materials.map((m) => m.category))).sort()],
@@ -124,6 +127,37 @@ export const MaterialLibraryView: React.FC = () => {
       setSortKey(key);
       setSortDir('asc');
     }
+  };
+
+  const selectedRecords = useMemo(
+    () => materials.filter((m) => selectedIds.has(m.id)),
+    [materials, selectedIds]
+  );
+  const selectedCount = selectedRecords.length;
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((m) => selectedIds.has(m.id));
+  const someFilteredSelected =
+    filtered.some((m) => selectedIds.has(m.id)) && !allFilteredSelected;
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filtered.forEach((m) => next.delete(m.id));
+      } else {
+        filtered.forEach((m) => next.add(m.id));
+      }
+      return next;
+    });
   };
 
   return (
@@ -240,6 +274,43 @@ export const MaterialLibraryView: React.FC = () => {
         </select>
       </div>
 
+      {/* Bulk selection bar */}
+      {selectedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-3 text-teal-900">
+            <span className="font-semibold">{selectedCount} material(s) selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="text-teal-700 hover:underline"
+            >
+              Clear selection
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                exportMaterialsToFile(selectedRecords, customColumns, 'xlsx');
+                pushToast(`Exported ${selectedRecords.length} selected material(s) to Excel.`);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Selected ({selectedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkDelete(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Selected ({selectedCount})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         {filtered.length === 0 ? (
@@ -254,6 +325,18 @@ export const MaterialLibraryView: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someFilteredSelected;
+                      }}
+                      onChange={toggleSelectAllFiltered}
+                      className="accent-teal-700"
+                      aria-label="Select all visible materials"
+                    />
+                  </th>
                   <th className="px-3 py-3 font-semibold whitespace-nowrap">
                     <button type="button" onClick={() => toggleSort('materialCode')} className="inline-flex items-center gap-1 hover:text-slate-900">
                       ID <ArrowUpDown className="h-3 w-3" />
@@ -296,7 +379,19 @@ export const MaterialLibraryView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-50">
+                  <tr
+                    key={m.id}
+                    className={selectedIds.has(m.id) ? 'bg-teal-50/40 hover:bg-teal-50/60' : 'hover:bg-slate-50'}
+                  >
+                    <td className="px-3 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(m.id)}
+                        onChange={() => toggleSelect(m.id)}
+                        className="accent-teal-700"
+                        aria-label={`Select ${m.materialCode}`}
+                      />
+                    </td>
                     <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                       {m.materialCode}
                     </td>
@@ -443,6 +538,20 @@ export const MaterialLibraryView: React.FC = () => {
         title="Delete Material Record?"
         message={`Delete "${deleteTarget?.name ?? ''}" (${deleteTarget?.materialCode ?? ''}) from the Material Rate Library? Existing rate analyses keep their saved snapshot values.`}
         confirmLabel="Delete Material"
+      />
+
+      <ConfirmDialog
+        open={showBulkDelete}
+        onCancel={() => setShowBulkDelete(false)}
+        onConfirm={async () => {
+          const ids = selectedRecords.map((m) => m.id);
+          await deleteMaterialsBulk(ids);
+          setSelectedIds(new Set());
+          setShowBulkDelete(false);
+        }}
+        title={`Delete ${selectedCount} Selected Material(s)?`}
+        message={`Permanently delete ${selectedCount} selected record(s) from the Material Rate Library? Existing rate analyses keep their saved snapshot values.`}
+        confirmLabel={`Delete ${selectedCount} Material(s)`}
       />
     </div>
   );

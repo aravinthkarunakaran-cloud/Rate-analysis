@@ -48,6 +48,92 @@ import { PdfPreviewModal } from '../ui/PdfPreviewModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Modal } from '../ui/Modal';
 
+function formatQtyDisplay(val: number, minDecimals = 2): string {
+  if (!Number.isFinite(val)) return (0).toFixed(minDecimals);
+  const factor = Math.pow(10, minDecimals);
+  if (Math.abs(val * factor - Math.round(val * factor)) < 1e-6) {
+    return val.toFixed(minDecimals);
+  }
+  return parseFloat(val.toFixed(4)).toString();
+}
+
+interface DecimalQtyInputProps {
+  value: number;
+  onChange: (val: number) => void;
+  className?: string;
+  ariaLabel?: string;
+}
+
+const DecimalQtyInput: React.FC<DecimalQtyInputProps> = ({
+  value,
+  onChange,
+  className = '',
+  ariaLabel = 'Quantity',
+}) => {
+  const [focused, setFocused] = useState(false);
+  const [text, setText] = useState(() => formatQtyDisplay(value));
+
+  useEffect(() => {
+    if (!focused) {
+      setText(formatQtyDisplay(value));
+    }
+  }, [value, focused]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    if (raw !== '' && !/^-?\d*\.?\d*$/.test(raw)) return;
+    setText(raw);
+    if (raw === '' || raw === '-' || raw === '.' || raw === '-.') {
+      onChange(0);
+      return;
+    }
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      onChange(parsed);
+    }
+  };
+
+  const handleBlur = () => {
+    setFocused(false);
+    const parsed = parseFloat(text);
+    const finalVal = Number.isFinite(parsed) ? parsed : 0;
+    onChange(finalVal);
+    setText(formatQtyDisplay(finalVal));
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const base = parseFloat(text);
+      const current = Number.isFinite(base) ? base : value;
+      const step = e.shiftKey ? 0.1 : 0.01;
+      const next = Math.round((current + (e.key === 'ArrowUp' ? step : -step)) * 10000) / 10000;
+      onChange(next);
+      setText(formatQtyDisplay(next));
+    } else if (e.key === 'Enter') {
+      e.currentTarget.blur();
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      placeholder="0.00"
+      aria-label={ariaLabel}
+      value={text}
+      onFocus={(e) => {
+        setFocused(true);
+        e.currentTarget.select();
+      }}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
+      className={className}
+    />
+  );
+};
+
 export const RateAnalysisBuilderView: React.FC = () => {
   const {
     analyses,
@@ -690,7 +776,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
                     <th className="min-w-[230px] px-2 py-2.5 font-semibold">Item / Description</th>
                     <th className="min-w-[180px] px-2 py-2.5 font-semibold">Specification</th>
                     <th className="w-20 px-2 py-2.5 font-semibold">Unit</th>
-                    <th className="w-24 px-2 py-2.5 text-right font-semibold">Qty</th>
+                    <th className="w-28 px-2 py-2.5 text-right font-semibold">Qty</th>
                     <th className="w-28 px-2 py-2.5 text-right font-semibold">
                       Rate ({settings.currencySymbol})
                     </th>
@@ -771,15 +857,10 @@ export const RateAnalysisBuilderView: React.FC = () => {
                           />
                         </td>
                         <td className="px-2 py-2">
-                          <input
-                            type="number"
-                            step="any"
+                          <DecimalQtyInput
                             value={cr.row.quantity}
-                            onChange={(e) =>
-                              updateRow(cr.row.id, {
-                                quantity: parseFloat(e.target.value) || 0,
-                              })
-                            }
+                            ariaLabel={`Quantity for ${cr.row.description || `row ${idx + 1}`}`}
+                            onChange={(quantity) => updateRow(cr.row.id, { quantity })}
                             className={`w-full rounded border px-2 py-1.5 text-right font-mono text-xs tabular-nums focus:border-teal-700 focus:outline-none ${
                               cr.row.quantity < 0
                                 ? 'border-red-400 bg-red-50 text-red-700'
@@ -954,14 +1035,15 @@ export const RateAnalysisBuilderView: React.FC = () => {
                       </div>
                       <div>
                         <label className="text-[10px] text-slate-500">Qty</label>
-                        <input
-                          type="number"
-                          step="any"
+                        <DecimalQtyInput
                           value={cr.row.quantity}
-                          onChange={(e) =>
-                            updateRow(cr.row.id, { quantity: parseFloat(e.target.value) || 0 })
-                          }
-                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-right font-mono text-xs tabular-nums"
+                          ariaLabel={`Quantity for ${cr.row.description || `row ${idx + 1}`}`}
+                          onChange={(quantity) => updateRow(cr.row.id, { quantity })}
+                          className={`w-full rounded border px-2 py-1.5 text-right font-mono text-xs tabular-nums focus:border-teal-700 focus:outline-none ${
+                            cr.row.quantity < 0
+                              ? 'border-red-400 bg-red-50 text-red-700'
+                              : 'border-slate-300 bg-white text-slate-900'
+                          }`}
                         />
                       </div>
                       <div>
