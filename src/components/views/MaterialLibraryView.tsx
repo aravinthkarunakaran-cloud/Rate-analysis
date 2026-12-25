@@ -7,29 +7,51 @@ import {
   History,
   Pencil,
   Plus,
+  ScanSearch,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { MaterialRecord } from '../../types';
 import { useApp } from '../../context/AppContext';
-import { formatCurrency, formatDateShort } from '../../utils/formatters';
+import {
+  findDuplicateMaterialGroups,
+  formatCurrency,
+  formatDateShort,
+} from '../../utils/formatters';
 import { exportMaterialsToFile } from '../../services/excelService';
 import { MaterialFormModal } from '../ui/LibraryItemFormModal';
 import { CustomColumnManager } from '../ui/CustomColumnManager';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ExcelImportModal } from '../ui/ExcelImportModal';
 import { LibraryRateHistoryModal } from '../ui/RevisionHistoryModal';
+import { DuplicateMaterialsModal } from '../ui/DuplicateMaterialsModal';
 
 type SortKey = 'materialCode' | 'name' | 'category' | 'unit' | 'baseRate' | 'updatedAt';
 
 export const MaterialLibraryView: React.FC = () => {
-  const { materials, customColumns, settings, duplicateMaterial, deleteMaterial, pushToast } =
-    useApp();
+  const {
+    materials,
+    analyses,
+    customColumns,
+    settings,
+    duplicateMaterial,
+    deleteMaterial,
+    pushToast,
+  } = useApp();
 
   const matCols = useMemo(
     () => customColumns.filter((c) => c.scope === 'material'),
     [customColumns]
+  );
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateMaterialGroups(materials, analyses),
+    [materials, analyses]
+  );
+  const duplicateCount = useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.records.length - 1, 0),
+    [duplicateGroups]
   );
 
   const [query, setQuery] = useState('');
@@ -43,6 +65,7 @@ export const MaterialLibraryView: React.FC = () => {
   const [editing, setEditing] = useState<MaterialRecord | null>(null);
   const [showCols, setShowCols] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showDuplicates, setShowDuplicates] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MaterialRecord | null>(null);
   const [historyTarget, setHistoryTarget] = useState<MaterialRecord | null>(null);
 
@@ -115,6 +138,20 @@ export const MaterialLibraryView: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDuplicates(true)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium whitespace-nowrap ${
+              duplicateCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ScanSearch className="h-3.5 w-3.5" />
+            {duplicateCount > 0
+              ? `Remove Duplicates (${duplicateCount})`
+              : 'Find Duplicates'}
+          </button>
           <button
             type="button"
             onClick={() => setShowCols(true)}
@@ -378,6 +415,12 @@ export const MaterialLibraryView: React.FC = () => {
       <CustomColumnManager open={showCols} onClose={() => setShowCols(false)} scope="material" />
 
       <ExcelImportModal open={showImport} onClose={() => setShowImport(false)} scope="material" />
+
+      <DuplicateMaterialsModal
+        open={showDuplicates}
+        onClose={() => setShowDuplicates(false)}
+        groups={duplicateGroups}
+      />
 
       <LibraryRateHistoryModal
         open={Boolean(historyTarget)}

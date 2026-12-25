@@ -87,6 +87,7 @@ interface AppContextValue {
   bulkImportMaterials: (records: MaterialRecord[]) => Promise<void>;
   duplicateMaterial: (id: string) => Promise<MaterialRecord | null>;
   deleteMaterial: (id: string) => Promise<void>;
+  deleteMaterialsBulk: (ids: string[]) => Promise<void>;
 
   // Labour CRUD
   saveLabour: (
@@ -747,6 +748,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [cloudUser, markSaved, pushToast]
   );
 
+  const deleteMaterialsBulk = useCallback(
+    async (ids: string[]) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return;
+      const removeSet = new Set(uniqueIds);
+      setSaveStatus('saving');
+      try {
+        await storageRepository.deleteMaterialsBulk(uniqueIds);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) await firestoreRepository.deleteMaterialsBulk(wsId, uniqueIds);
+        setMaterials((prev) => prev.filter((m) => !removeSet.has(m.id)));
+        markSaved();
+        pushToast(
+          `Removed ${uniqueIds.length} duplicate material record(s). Historical analyses keep their saved snapshots.`
+        );
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to delete duplicate materials.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
   // --- Labour CRUD ---
   const saveLabour: AppContextValue['saveLabour'] = useCallback(
     async (data) => {
@@ -1300,6 +1325,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bulkImportMaterials,
         duplicateMaterial,
         deleteMaterial,
+        deleteMaterialsBulk,
         saveLabour,
         bulkImportLabour,
         duplicateLabour,

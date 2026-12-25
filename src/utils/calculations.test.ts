@@ -3,7 +3,11 @@ import { calculateAnalysis, findStaleRows } from './calculations.ts';
 import { calculateCarpentryStorage } from './carpentry.ts';
 import { computeCuttingSchedule } from './cuttingSchedule.ts';
 import { explodeBomProject } from '../services/bomExportService.ts';
-import { calculateNameSimilarity, incrementRevision } from './formatters.ts';
+import {
+  calculateNameSimilarity,
+  findDuplicateMaterialGroups,
+  incrementRevision,
+} from './formatters.ts';
 import { validateBackupPayload } from '../db/database.ts';
 import type { BomProject, CustomColumnDefinition, LabourRecord, MaterialRecord, RateAnalysisRecord } from '../types/index.ts';
 
@@ -432,5 +436,121 @@ assert.equal(exploded.materials[0].totalQty, 27); // 22 + 5
 assert.equal(exploded.materials[0].totalAmount, 540);
 assert.equal(exploded.totalLabourCost, 165); // 11 * 15
 assert.equal(exploded.grandTotal, 705);
+
+// 10. Duplicate material detection & smart keeper selection
+const dupTestMats: MaterialRecord[] = [
+  {
+    id: 'm_orig',
+    materialCode: 'MAT-0010',
+    name: 'Commercial Plywood 12mm',
+    specification: '',
+    category: 'Timber & Plywood',
+    unit: 'Sft',
+    baseRate: 72,
+    gstPercent: 18,
+    supplier: 'Vendor A',
+    brand: 'Greenply',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  },
+  {
+    id: 'm_copy',
+    materialCode: 'MAT-0011',
+    name: 'commercial plywood 12mm (Copy)',
+    specification: '',
+    category: 'Timber & Plywood',
+    unit: 'sft',
+    baseRate: 72,
+    gstPercent: 18,
+    supplier: 'Vendor A',
+    brand: 'greenply',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  },
+  {
+    id: 'm_diff_unit',
+    materialCode: 'MAT-0012',
+    name: 'Commercial Plywood 12mm',
+    specification: '',
+    category: 'Timber & Plywood',
+    unit: 'Sheet',
+    baseRate: 2300,
+    gstPercent: 18,
+    supplier: 'Vendor A',
+    brand: 'Greenply',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  },
+  {
+    id: 'm_code_a',
+    materialCode: 'MAT-0099',
+    name: 'Adhesive Fevicol SH',
+    specification: '',
+    category: 'Adhesives & Sealants',
+    unit: 'Kg',
+    baseRate: 280,
+    gstPercent: 18,
+    supplier: '',
+    brand: '',
+    remarks: '',
+    customFields: {},
+    rateHistory: [{ id: 'rh1', date: '2026-01-05', previousRate: 260, newRate: 280, note: 'up' }],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-05T00:00:00.000Z',
+  },
+  {
+    id: 'm_code_b',
+    materialCode: 'MAT-0099',
+    name: 'Fevicol Marine',
+    specification: '',
+    category: 'Adhesives & Sealants',
+    unit: 'Kg',
+    baseRate: 340,
+    gstPercent: 18,
+    supplier: '',
+    brand: '',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-06T00:00:00.000Z',
+  },
+];
+const dupTestAnalysis: RateAnalysisRecord = {
+  ...raA,
+  id: 'ra_link_test',
+  rows: [
+    {
+      id: 'rl1',
+      resourceType: 'material',
+      linkedLibraryId: 'm_orig',
+      linkedLibraryCode: 'MAT-0010',
+      description: 'Commercial Plywood 12mm',
+      specification: '',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 72,
+      customFields: {},
+    },
+  ],
+};
+const dupGroups = findDuplicateMaterialGroups(dupTestMats, [dupTestAnalysis]);
+assert.equal(dupGroups.length, 2);
+const nameGroup = dupGroups.find((g) => g.reason === 'exact_name_unit');
+assert.ok(nameGroup);
+assert.equal(nameGroup.records.length, 2);
+assert.equal(nameGroup.keepId, 'm_orig'); // prioritized over newer m_copy because linked in analysis
+const codeGroup = dupGroups.find((g) => g.reason === 'same_code');
+assert.ok(codeGroup);
+assert.equal(codeGroup.keepId, 'm_code_a'); // prioritized because of rate history
 
 console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, and backup tests passed.');

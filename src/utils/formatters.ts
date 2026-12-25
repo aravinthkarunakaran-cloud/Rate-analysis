@@ -1,4 +1,4 @@
-import { AppSettings, LabourRecord, MaterialRecord } from '../types';
+import { AppSettings, LabourRecord, MaterialRecord, RateAnalysisRecord } from '../types';
 
 export const STANDARD_UNITS = [
   'Sft',
@@ -184,6 +184,118 @@ export function findSimilarLabour(
     if (nCode && l.labourCode.trim().toLowerCase() === nCode) return true;
     return calculateNameSimilarity(description, l.description) >= 0.72;
   });
+}
+
+export interface DuplicateMaterialGroup {
+  key: string;
+  reason: 'exact_name_unit' | 'same_code';
+  label: string;
+  keepId: string;
+  records: MaterialRecord[];
+  linkedAnalysisCounts: Record<string, number>;
+}
+
+/**
+ * Strips trailing "(Copy)" / "(Copy 2)" markers so duplicated entries cluster with originals.
+ */
+function stripCopySuffix(name: string): string {
+  return name.replace(/\s*\(copy(?:\s+\d+)?\)\s*$/i, '').trim();
+}
+
+/**
+ * Groups duplicate Material records (matching normalized name + unit + brand, or duplicate materialCode).
+ * Recommends keeping the record used in the most rate analyses, then most rate history, then most recent update.
+ */
+export function findDuplicateMaterialGroups(
+  materials: MaterialRecord[],
+  analyses: RateAnalysisRecord[] = []
+): DuplicateMaterialGroup[] {
+  const linkedCounts: Record<string, number> = {};
+  for (const ra of analyses) {
+    const seenInAnalysis = new Set<string>();
+    for (const row of ra.rows || []) {
+      if (row.resourceType === 'material' && row.linkedLibraryId && !seenInAnalysis.has(row.linkedLibraryId)) {
+        seenInAnalysis.add(row.linkedLibraryId);
+        linkedCounts[row.linkedLibraryId] = (linkedCounts[row.linkedLibraryId] || 0) + 1;
+      }
+    }
+  }
+
+  const sortKeeperFirst = (records: MaterialRecord[]): MaterialRecord[] =>
+    [...records].sort((a, b) => {
+      const linkDiff = (linkedCounts[b.id] || 0) - (linkedCounts[a.id] || 0);
+      if (linkDiff !== 0) return linkDiff;
+      const histDiff = (b.rateHistory?.length || 0) - (a.rateHistory?.length || 0);
+      if (histDiff !== 0) return histDiff;
+      const timeDiff = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+  const groups: DuplicateMaterialGroup[] = [];
+  const groupedIds = new Set<string>();
+
+  // Pass 1: Normalized name (ignoring trailing "(Copy)") + unit + brand
+  const byNameUnit = new Map<string, MaterialRecord[]>();
+  for (const m of materials) {
+    const nName = normalizeText(stripCopySuffix(m.name));
+    if (!nName) continue;
+    const nUnit = normalizeText(m.unit);
+    const nBrand = normalizeText(m.brand || '');
+    const key = `nu::${nName}::${nUnit}::${nBrand}`;
+    const list = byNameUnit.get(key) || [];
+    list.push(m);
+    byNameUnit.set(key, list);
+  }
+
+  for (const [key, list] of byNameUnit.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    sorted.forEach((m) => groupedIds.add(m.id));
+    const counts: Record<string, number> = {};
+    sorted.forEach((m) => {
+      counts[m.id] = linkedCounts[m.id] || 0;
+    });
+    groups.push({
+      key,
+      reason: 'exact_name_unit',
+      label: `${stripCopySuffix(sorted[0].name)} (${sorted[0].unit}${sorted[0].brand ? ` · ${sorted[0].brand}` : ''})`,
+      keepId: sorted[0].id,
+      records: sorted,
+      linkedAnalysisCounts: counts,
+    });
+  }
+
+  // Pass 2: Remaining records sharing an identical non-empty Material ID / Code
+  const byCode = new Map<string, MaterialRecord[]>();
+  for (const m of materials) {
+    if (groupedIds.has(m.id)) continue;
+    const nCode = m.materialCode.trim().toLowerCase();
+    if (!nCode) continue;
+    const key = `code::${nCode}`;
+    const list = byCode.get(key) || [];
+    list.push(m);
+    byCode.set(key, list);
+  }
+
+  for (const [key, list] of byCode.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    const counts: Record<string, number> = {};
+    sorted.forEach((m) => {
+      counts[m.id] = linkedCounts[m.id] || 0;
+    });
+    groups.push({
+      key,
+      reason: 'same_code',
+      label: `Duplicate code ${sorted[0].materialCode}`,
+      keepId: sorted[0].id,
+      records: sorted,
+      linkedAnalysisCounts: counts,
+    });
+  }
+
+  return groups;
 }
 
 export function incrementRevision(current: string): string {

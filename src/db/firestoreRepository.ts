@@ -634,6 +634,27 @@ export const firestoreRepository = {
     }
   },
 
+  async deleteMaterialsBulk(workspaceId: string, ids: string[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(ids.map((id) => safeId(id))));
+    if (uniqueIds.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((sid) => {
+          batch.delete(doc(db, wsPath, 'materials', sid));
+        });
+        await batch.commit();
+        chunk.forEach((sid) => {
+          docMetaCache.delete(`${wsPath}/materials/${sid}`);
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${wsPath}/materials`);
+    }
+  },
+
   async saveLabour(workspaceId: string, actorUid: string, lab: LabourRecord): Promise<void> {
     const id = safeId(lab.id);
     const path = `workspaces/${workspaceId}/labour/${id}`;
