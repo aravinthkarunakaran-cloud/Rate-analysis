@@ -677,6 +677,27 @@ export const firestoreRepository = {
     }
   },
 
+  async deleteLabourBulk(workspaceId: string, ids: string[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(ids.map((id) => safeId(id))));
+    if (uniqueIds.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((sid) => {
+          batch.delete(doc(db, wsPath, 'labour', sid));
+        });
+        await batch.commit();
+        chunk.forEach((sid) => {
+          docMetaCache.delete(`${wsPath}/labour/${sid}`);
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${wsPath}/labour`);
+    }
+  },
+
   async saveAnalysis(
     workspaceId: string,
     actorUid: string,
@@ -700,6 +721,27 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  },
+
+  async deleteAnalysesBulk(workspaceId: string, ids: string[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(ids.map((id) => safeId(id))));
+    if (uniqueIds.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((sid) => {
+          batch.delete(doc(db, wsPath, 'analyses', sid));
+        });
+        await batch.commit();
+        chunk.forEach((sid) => {
+          docMetaCache.delete(`${wsPath}/analyses/${sid}`);
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${wsPath}/analyses`);
     }
   },
 

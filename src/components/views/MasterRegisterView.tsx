@@ -8,16 +8,24 @@ import {
   Eye,
   FilePlus2,
   Pencil,
+  ScanSearch,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { RateAnalysisRecord } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { calculateAnalysis, findStaleRows } from '../../utils/calculations';
-import { formatCurrency, formatDateShort } from '../../utils/formatters';
+import {
+  findDuplicateAnalysisGroups,
+  formatCurrency,
+  formatDateShort,
+} from '../../utils/formatters';
 import { exportRegisterToExcel } from '../../services/excelService';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Modal } from '../ui/Modal';
+import { DuplicateRecordsModal } from '../ui/DuplicateRecordsModal';
+import { BulkAnalysisImportModal } from '../ui/BulkAnalysisImportModal';
 
 type SortKey = 'analysisCode' | 'itemDescription' | 'projectName' | 'finalRate' | 'updatedAt';
 
@@ -34,6 +42,7 @@ export const MasterRegisterView: React.FC = () => {
     createBlankAnalysis,
     duplicateAnalysis,
     deleteAnalysis,
+    deleteAnalysesBulk,
     pushToast,
   } = useApp();
 
@@ -50,6 +59,21 @@ export const MasterRegisterView: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewTarget, setPreviewTarget] = useState<RateAnalysisRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RateAnalysisRecord | null>(null);
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
+
+  const duplicateGroups = useMemo(
+    () =>
+      findDuplicateAnalysisGroups(
+        analyses,
+        (a) => calculateAnalysis(a, customColumns).finalUnitRate
+      ),
+    [analyses, customColumns]
+  );
+  const duplicateCount = useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.items.length - 1, 0),
+    [duplicateGroups]
+  );
 
   const enriched = useMemo(() => {
     return analyses.map((a) => ({
@@ -145,6 +169,28 @@ export const MasterRegisterView: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDuplicates(true)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium whitespace-nowrap ${
+              duplicateCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ScanSearch className="h-3.5 w-3.5" />
+            {duplicateCount > 0
+              ? `Remove Duplicates (${duplicateCount})`
+              : 'Find Duplicates'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBulkImport(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Bulk Upload CSV/Excel
+          </button>
           <button
             type="button"
             onClick={() => handleExport('xlsx')}
@@ -511,6 +557,22 @@ export const MasterRegisterView: React.FC = () => {
           </Modal>
         );
       })()}
+
+      <DuplicateRecordsModal
+        open={showDuplicates}
+        onClose={() => setShowDuplicates(false)}
+        title="Remove Duplicate Rate Analyses"
+        emptyTitle="No duplicate rate analyses found"
+        emptyMessage="All rate analyses in your Master Register have unique item descriptions, units, projects, and codes."
+        recommendationNote="Recommended keepers prioritize Completed analyses over Draft/Archived, then entries with more breakdown rows and revision snapshots, then the most recently updated entry. Deleted duplicates are removed from both local storage and your synced cloud workspace."
+        groups={duplicateGroups}
+        onConfirmDelete={deleteAnalysesBulk}
+      />
+
+      <BulkAnalysisImportModal
+        open={showBulkImport}
+        onClose={() => setShowBulkImport(false)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

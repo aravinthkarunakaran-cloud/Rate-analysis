@@ -99,13 +99,16 @@ interface AppContextValue {
   bulkImportLabour: (records: LabourRecord[]) => Promise<void>;
   duplicateLabour: (id: string) => Promise<LabourRecord | null>;
   deleteLabour: (id: string) => Promise<void>;
+  deleteLabourBulk: (ids: string[]) => Promise<void>;
 
   // Rate Analysis CRUD
   createBlankAnalysis: () => Promise<RateAnalysisRecord>;
   saveAnalysis: (record: RateAnalysisRecord, silent?: boolean) => Promise<void>;
+  bulkImportAnalyses: (records: RateAnalysisRecord[]) => Promise<void>;
   saveAnalysisRevision: (id: string, note: string) => Promise<RateAnalysisRecord | null>;
   duplicateAnalysis: (id: string) => Promise<RateAnalysisRecord | null>;
   deleteAnalysis: (id: string) => Promise<void>;
+  deleteAnalysesBulk: (ids: string[]) => Promise<void>;
 
   // Custom Columns
   saveCustomColumn: (col: CustomColumnDefinition) => Promise<void>;
@@ -904,6 +907,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [cloudUser, markSaved, pushToast]
   );
 
+  const deleteLabourBulk = useCallback(
+    async (ids: string[]) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return;
+      const removeSet = new Set(uniqueIds);
+      setSaveStatus('saving');
+      try {
+        await storageRepository.deleteLabourBulk(uniqueIds);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) await firestoreRepository.deleteLabourBulk(wsId, uniqueIds);
+        setLabour((prev) => prev.filter((l) => !removeSet.has(l.id)));
+        markSaved();
+        pushToast(
+          `Removed ${uniqueIds.length} duplicate labour record(s). Historical analyses keep their saved snapshots.`
+        );
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to delete duplicate labour records.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
   // --- Rate Analysis CRUD ---
   const createBlankAnalysis = useCallback(async () => {
     setSaveStatus('saving');
@@ -967,6 +994,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportAnalyses = useCallback(
+    async (records: RateAnalysisRecord[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      try {
+        await storageRepository.saveAnalysesBulk(records);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
+            materials: [],
+            labour: [],
+            analyses: records,
+            customColumns: [],
+            settings,
+          });
+        }
+        setAnalyses((prev) => {
+          const map = new Map(prev.map((a) => [a.id, a]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        });
+        setActiveAnalysisId((prev) => prev || records[0]?.id || null);
+        markSaved();
+        pushToast(`Imported ${records.length} rate analysis record(s) into Master Register.`);
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to import rate analyses.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, settings, markSaved, pushToast]
   );
 
   const saveAnalysisRevision = useCallback(
@@ -1057,6 +1117,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       markSaved();
       pushToast('Rate analysis deleted. Referenced library materials and labour remain intact.');
+    },
+    [activeAnalysisId, cloudUser, markSaved, pushToast]
+  );
+
+  const deleteAnalysesBulk = useCallback(
+    async (ids: string[]) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return;
+      const removeSet = new Set(uniqueIds);
+      setSaveStatus('saving');
+      try {
+        await storageRepository.deleteAnalysesBulk(uniqueIds);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) await firestoreRepository.deleteAnalysesBulk(wsId, uniqueIds);
+        setAnalyses((prev) => {
+          const remaining = prev.filter((a) => !removeSet.has(a.id));
+          if (activeAnalysisId && removeSet.has(activeAnalysisId)) {
+            setActiveAnalysisId(remaining[0]?.id || null);
+          }
+          return remaining;
+        });
+        markSaved();
+        pushToast(`Removed ${uniqueIds.length} duplicate rate analysis record(s).`);
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to delete duplicate rate analyses.', 'error');
+        throw err;
+      }
     },
     [activeAnalysisId, cloudUser, markSaved, pushToast]
   );
@@ -1330,11 +1418,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bulkImportLabour,
         duplicateLabour,
         deleteLabour,
+        deleteLabourBulk,
         createBlankAnalysis,
         saveAnalysis,
+        bulkImportAnalyses,
         saveAnalysisRevision,
         duplicateAnalysis,
         deleteAnalysis,
+        deleteAnalysesBulk,
         saveCustomColumn,
         deleteCustomColumn,
         updateSettings,

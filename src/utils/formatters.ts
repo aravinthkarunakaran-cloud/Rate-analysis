@@ -298,6 +298,216 @@ export function findDuplicateMaterialGroups(
   return groups;
 }
 
+export interface DuplicateRecordItem {
+  id: string;
+  code: string;
+  title: string;
+  metaLine: string;
+  primaryValue: number;
+  statusLabel: string;
+}
+
+export interface DuplicateRecordGroup {
+  key: string;
+  reason: string;
+  label: string;
+  keepId: string;
+  items: DuplicateRecordItem[];
+}
+
+/**
+ * Groups duplicate Labour records (normalized description ignoring trailing "(Copy)" + unit + trade, or duplicate labourCode).
+ * Recommends keeping the entry used in the most rate analyses, then most rate history, then most recently updated.
+ */
+export function findDuplicateLabourGroups(
+  labour: LabourRecord[],
+  analyses: RateAnalysisRecord[] = []
+): DuplicateRecordGroup[] {
+  const linkedCounts: Record<string, number> = {};
+  for (const ra of analyses) {
+    const seen = new Set<string>();
+    for (const row of ra.rows || []) {
+      if (row.resourceType === 'labour' && row.linkedLibraryId && !seen.has(row.linkedLibraryId)) {
+        seen.add(row.linkedLibraryId);
+        linkedCounts[row.linkedLibraryId] = (linkedCounts[row.linkedLibraryId] || 0) + 1;
+      }
+    }
+  }
+
+  const sortKeeperFirst = (records: LabourRecord[]): LabourRecord[] =>
+    [...records].sort((a, b) => {
+      const linkDiff = (linkedCounts[b.id] || 0) - (linkedCounts[a.id] || 0);
+      if (linkDiff !== 0) return linkDiff;
+      const histDiff = (b.rateHistory?.length || 0) - (a.rateHistory?.length || 0);
+      if (histDiff !== 0) return histDiff;
+      const timeDiff = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+  const toItem = (l: LabourRecord): DuplicateRecordItem => {
+    const links = linkedCounts[l.id] || 0;
+    const hist = l.rateHistory?.length || 0;
+    const parts = [
+      `Updated ${formatDateShort(l.updatedAt)}`,
+      l.contractor || l.rateBasis,
+    ];
+    if (links > 0) parts.push(`Linked in ${links} analysis(es)`);
+    if (hist > 0) parts.push(`${hist} rate log(s)`);
+    return {
+      id: l.id,
+      code: l.labourCode,
+      title: l.description,
+      metaLine: parts.filter(Boolean).join(' · '),
+      primaryValue: l.baseRate,
+      statusLabel: l.unit,
+    };
+  };
+
+  const groups: DuplicateRecordGroup[] = [];
+  const groupedIds = new Set<string>();
+
+  const byDescUnit = new Map<string, LabourRecord[]>();
+  for (const l of labour) {
+    const nDesc = normalizeText(stripCopySuffix(l.description));
+    if (!nDesc) continue;
+    const key = `du::${nDesc}::${normalizeText(l.unit)}::${normalizeText(l.trade)}`;
+    const list = byDescUnit.get(key) || [];
+    list.push(l);
+    byDescUnit.set(key, list);
+  }
+
+  for (const [key, list] of byDescUnit.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    sorted.forEach((l) => groupedIds.add(l.id));
+    groups.push({
+      key,
+      reason: 'Matching Description, Unit & Trade',
+      label: `${stripCopySuffix(sorted[0].description)} (${sorted[0].unit} · ${sorted[0].trade})`,
+      keepId: sorted[0].id,
+      items: sorted.map(toItem),
+    });
+  }
+
+  const byCode = new Map<string, LabourRecord[]>();
+  for (const l of labour) {
+    if (groupedIds.has(l.id)) continue;
+    const nCode = l.labourCode.trim().toLowerCase();
+    if (!nCode) continue;
+    const key = `lcode::${nCode}`;
+    const list = byCode.get(key) || [];
+    list.push(l);
+    byCode.set(key, list);
+  }
+
+  for (const [key, list] of byCode.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    groups.push({
+      key,
+      reason: 'Matching Labour Code',
+      label: `Duplicate code ${sorted[0].labourCode}`,
+      keepId: sorted[0].id,
+      items: sorted.map(toItem),
+    });
+  }
+
+  return groups;
+}
+
+/**
+ * Groups duplicate Rate Analyses (normalized itemDescription ignoring "(Copy)" + unit + projectName, or duplicate analysisCode).
+ * Recommends keeping Completed > Draft > Archived, then most breakdown rows, then most revisions, then most recently updated.
+ */
+export function findDuplicateAnalysisGroups(
+  analyses: RateAnalysisRecord[],
+  rateFor: (a: RateAnalysisRecord) => number
+): DuplicateRecordGroup[] {
+  const statusRank = (s: RateAnalysisRecord['status']) =>
+    s === 'Completed' ? 3 : s === 'Draft' ? 2 : 1;
+
+  const sortKeeperFirst = (records: RateAnalysisRecord[]): RateAnalysisRecord[] =>
+    [...records].sort((a, b) => {
+      const sDiff = statusRank(b.status) - statusRank(a.status);
+      if (sDiff !== 0) return sDiff;
+      const rDiff = (b.rows?.length || 0) - (a.rows?.length || 0);
+      if (rDiff !== 0) return rDiff;
+      const revDiff = (b.revisions?.length || 0) - (a.revisions?.length || 0);
+      if (revDiff !== 0) return revDiff;
+      const timeDiff = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      if (timeDiff !== 0) return timeDiff;
+      return a.id.localeCompare(b.id);
+    });
+
+  const toItem = (a: RateAnalysisRecord): DuplicateRecordItem => ({
+    id: a.id,
+    code: a.analysisCode,
+    title: a.itemDescription || 'Untitled Rate Analysis',
+    metaLine: [
+      `${a.status} · Rev ${a.revisionNumber}`,
+      `${a.rows?.length || 0} row(s)`,
+      a.revisions?.length ? `${a.revisions.length} rev(s)` : '',
+      `Updated ${formatDateShort(a.updatedAt)}`,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    primaryValue: rateFor(a),
+    statusLabel: `/${a.unit}`,
+  });
+
+  const groups: DuplicateRecordGroup[] = [];
+  const groupedIds = new Set<string>();
+
+  const byItemUnit = new Map<string, RateAnalysisRecord[]>();
+  for (const a of analyses) {
+    const nItem = normalizeText(stripCopySuffix(a.itemDescription));
+    if (!nItem) continue;
+    const key = `iu::${nItem}::${normalizeText(a.unit)}::${normalizeText(a.projectName || '')}`;
+    const list = byItemUnit.get(key) || [];
+    list.push(a);
+    byItemUnit.set(key, list);
+  }
+
+  for (const [key, list] of byItemUnit.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    sorted.forEach((a) => groupedIds.add(a.id));
+    groups.push({
+      key,
+      reason: 'Matching Item, Unit & Project',
+      label: `${stripCopySuffix(sorted[0].itemDescription)} (${sorted[0].unit}${sorted[0].projectName ? ` · ${sorted[0].projectName}` : ''})`,
+      keepId: sorted[0].id,
+      items: sorted.map(toItem),
+    });
+  }
+
+  const byCode = new Map<string, RateAnalysisRecord[]>();
+  for (const a of analyses) {
+    if (groupedIds.has(a.id)) continue;
+    const nCode = a.analysisCode.trim().toLowerCase();
+    if (!nCode) continue;
+    const key = `racode::${nCode}`;
+    const list = byCode.get(key) || [];
+    list.push(a);
+    byCode.set(key, list);
+  }
+
+  for (const [key, list] of byCode.entries()) {
+    if (list.length < 2) continue;
+    const sorted = sortKeeperFirst(list);
+    groups.push({
+      key,
+      reason: 'Matching Analysis Code',
+      label: `Duplicate code ${sorted[0].analysisCode}`,
+      keepId: sorted[0].id,
+      items: sorted.map(toItem),
+    });
+  }
+
+  return groups;
+}
+
 export function incrementRevision(current: string): string {
   const match = /^R(\d+)$/i.exec(current.trim());
   if (match) {

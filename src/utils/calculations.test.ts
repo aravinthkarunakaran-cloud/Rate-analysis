@@ -5,9 +5,12 @@ import { computeCuttingSchedule } from './cuttingSchedule.ts';
 import { explodeBomProject } from '../services/bomExportService.ts';
 import {
   calculateNameSimilarity,
+  findDuplicateAnalysisGroups,
+  findDuplicateLabourGroups,
   findDuplicateMaterialGroups,
   incrementRevision,
 } from './formatters.ts';
+import { parseBulkAnalysesFromSpreadsheet } from '../services/excelService.ts';
 import { validateBackupPayload } from '../db/database.ts';
 import type { BomProject, CustomColumnDefinition, LabourRecord, MaterialRecord, RateAnalysisRecord } from '../types/index.ts';
 
@@ -553,4 +556,225 @@ const codeGroup = dupGroups.find((g) => g.reason === 'same_code');
 assert.ok(codeGroup);
 assert.equal(codeGroup.keepId, 'm_code_a'); // prioritized because of rate history
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, and backup tests passed.');
+// 11. Duplicate labour detection & smart keeper selection
+const dupTestLabour: LabourRecord[] = [
+  {
+    id: 'l_orig',
+    labourCode: 'LAB-0010',
+    description: 'Gypsum Ceiling Installation',
+    trade: 'Ceiling & Partition',
+    rateBasis: 'Per Unit',
+    unit: 'Sft',
+    baseRate: 28,
+    productivity: 1,
+    contractor: 'Team A',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  },
+  {
+    id: 'l_copy',
+    labourCode: 'LAB-0011',
+    description: 'gypsum ceiling installation (Copy 2)',
+    trade: 'Ceiling & Partition',
+    rateBasis: 'Per Unit',
+    unit: 'sft',
+    baseRate: 30,
+    productivity: 1,
+    contractor: 'Team A',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  },
+  {
+    id: 'l_code_a',
+    labourCode: 'LAB-0099',
+    description: 'Painter Helper',
+    trade: 'Painting',
+    rateBasis: 'Per Day',
+    unit: 'Day',
+    baseRate: 650,
+    productivity: 1,
+    contractor: '',
+    remarks: '',
+    customFields: {},
+    rateHistory: [{ id: 'lrh1', date: '2026-01-05', previousRate: 600, newRate: 650, note: 'revision' }],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-05T00:00:00.000Z',
+  },
+  {
+    id: 'l_code_b',
+    labourCode: 'LAB-0099',
+    description: 'Wall Painter Skilled',
+    trade: 'Painting',
+    rateBasis: 'Per Day',
+    unit: 'Day',
+    baseRate: 900,
+    productivity: 1,
+    contractor: '',
+    remarks: '',
+    customFields: {},
+    rateHistory: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  },
+];
+const dupLabAnalysis: RateAnalysisRecord = {
+  ...raA,
+  id: 'ra_lab_link_test',
+  rows: [
+    {
+      id: 'rll1',
+      resourceType: 'labour',
+      linkedLibraryId: 'l_orig',
+      linkedLibraryCode: 'LAB-0010',
+      description: 'Gypsum Ceiling Installation',
+      specification: '',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 28,
+      customFields: {},
+    },
+  ],
+};
+const labDupGroups = findDuplicateLabourGroups(dupTestLabour, [dupLabAnalysis]);
+assert.equal(labDupGroups.length, 2);
+const labDescGroup = labDupGroups.find((g) => g.reason.includes('Description'));
+assert.ok(labDescGroup);
+assert.equal(labDescGroup.keepId, 'l_orig'); // prioritized because linked in analysis
+const labCodeGroup = labDupGroups.find((g) => g.reason.includes('Code'));
+assert.ok(labCodeGroup);
+assert.equal(labCodeGroup.keepId, 'l_code_a'); // prioritized because of rate history
+
+// 12. Duplicate rate analysis detection & smart keeper selection
+const dupTestAnalyses: RateAnalysisRecord[] = [
+  {
+    ...raA,
+    id: 'ra_dup_draft',
+    analysisCode: 'RA-0501',
+    itemDescription: 'Acoustic Partition 100mm (Copy)',
+    projectName: 'HQ Tower',
+    unit: 'Sft',
+    status: 'Draft',
+    updatedAt: '2026-02-10T00:00:00.000Z',
+  },
+  {
+    ...raA,
+    id: 'ra_dup_done',
+    analysisCode: 'RA-0500',
+    itemDescription: 'Acoustic Partition 100mm',
+    projectName: 'hq tower',
+    unit: 'sft',
+    status: 'Completed',
+    updatedAt: '2026-01-10T00:00:00.000Z',
+  },
+  {
+    ...raB,
+    id: 'ra_dup_code_1',
+    analysisCode: 'RA-0777',
+    itemDescription: 'Unique Ceiling Type 1',
+    status: 'Completed',
+    rows: [...raB.rows, ...raB.rows],
+  },
+  {
+    ...raB,
+    id: 'ra_dup_code_2',
+    analysisCode: 'RA-0777',
+    itemDescription: 'Unique Ceiling Type 2',
+    status: 'Completed',
+    rows: raB.rows,
+  },
+];
+const raDupGroups = findDuplicateAnalysisGroups(dupTestAnalyses, (a) => a.rows.length * 10);
+assert.equal(raDupGroups.length, 2);
+const raItemGroup = raDupGroups.find((g) => g.reason.includes('Item'));
+assert.ok(raItemGroup);
+assert.equal(raItemGroup.keepId, 'ra_dup_done'); // Completed beats newer Draft
+const raCodeGroup = raDupGroups.find((g) => g.reason.includes('Code'));
+assert.ok(raCodeGroup);
+assert.equal(raCodeGroup.keepId, 'ra_dup_code_1'); // more rows wins tie
+
+// 13. Bulk rate analysis CSV grouping, auto-linking, markups, duplicates, and warnings
+const bulkParsed = parseBulkAnalysesFromSpreadsheet(
+  {
+    headers: ['Analysis Code', 'Item Description', 'Resource Type', 'Library Code', 'Resource Description', 'Quantity', 'Rate'],
+    rows: [
+      {
+        'Analysis Code': 'RA-0901',
+        'Item Description': 'Plain Gypsum Ceiling',
+        'Item Unit': 'Sft',
+        'Project Name': 'HQ Tower',
+        'Overhead %': 15,
+        'Profit %': 5,
+        'Resource Type': 'material',
+        'Library Code': 'MAT-0010',
+        'Resource Description': 'Commercial Plywood 12mm',
+        'Resource Unit': 'Sft',
+        Quantity: 2,
+        Rate: 0, // should pull 72 and GST 18% from MAT-0010
+      },
+      {
+        'Analysis Code': 'RA-0901',
+        'Item Description': 'Plain Gypsum Ceiling',
+        'Item Unit': 'Sft',
+        'Resource Type': 'labour',
+        'Library Code': 'LAB-0010',
+        'Resource Description': 'Gypsum Ceiling Installation',
+        'Resource Unit': 'Sft',
+        Quantity: 1,
+        Rate: 0, // should pull 28 from LAB-0010
+      },
+      {
+        'Analysis Code': 'RA-0500', // duplicate of ra_dup_done
+        'Item Description': 'Acoustic Partition 100mm',
+        'Item Unit': 'Sft',
+        'Project Name': 'HQ Tower',
+        'Resource Type': 'material',
+        'Resource Description': 'Rockwool 50mm',
+        Quantity: 1,
+        Rate: 20,
+      },
+      {
+        'Analysis Code': 'RA-0902',
+        'Item Description': 'Missing Resource Row Test',
+        'Resource Type': 'material',
+        'Resource Description': '', // should emit warning and skip row
+        Quantity: 1,
+        Rate: 10,
+      },
+    ],
+  },
+  {
+    existingAnalyses: dupTestAnalyses,
+    materials: dupTestMats,
+    labour: dupTestLabour,
+    defaultPreparedBy: 'Tester',
+  }
+);
+assert.equal(bulkParsed.items.length, 2);
+assert.equal(bulkParsed.duplicateCount, 1);
+assert.equal(bulkParsed.linkedRowCount, 2);
+assert.equal(bulkParsed.warnings.length, 1);
+
+const groupedItem = bulkParsed.items.find((i) => !i.isDuplicate);
+assert.ok(groupedItem);
+assert.equal(groupedItem.record.analysisCode, 'RA-0901');
+assert.equal(groupedItem.record.rows.length, 2);
+assert.equal(groupedItem.record.rows[0].linkedLibraryId, 'm_orig');
+assert.equal(groupedItem.record.rows[0].rate, 72);
+assert.equal(groupedItem.record.rows[0].gstPercent, 18);
+assert.equal(groupedItem.record.rows[1].linkedLibraryId, 'l_orig');
+assert.equal(groupedItem.record.rows[1].rate, 28);
+assert.equal(groupedItem.record.markups.length, 2);
+assert.equal(groupedItem.record.markups[0].value, 15);
+assert.equal(groupedItem.record.markups[1].value, 5);
+
+const dupBulkItem = bulkParsed.items.find((i) => i.isDuplicate);
+assert.ok(dupBulkItem);
+assert.match(dupBulkItem.duplicateReason || '', /RA-0500/);
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, and backup tests passed.');

@@ -7,28 +7,52 @@ import {
   History,
   Pencil,
   Plus,
+  ScanSearch,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { LabourRecord } from '../../types';
 import { useApp } from '../../context/AppContext';
-import { formatCurrency, formatDateShort } from '../../utils/formatters';
+import {
+  findDuplicateLabourGroups,
+  formatCurrency,
+  formatDateShort,
+} from '../../utils/formatters';
 import { exportLabourToFile } from '../../services/excelService';
 import { LabourFormModal } from '../ui/LibraryItemFormModal';
 import { CustomColumnManager } from '../ui/CustomColumnManager';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ExcelImportModal } from '../ui/ExcelImportModal';
 import { LibraryRateHistoryModal } from '../ui/RevisionHistoryModal';
+import { DuplicateRecordsModal } from '../ui/DuplicateRecordsModal';
 
 type SortKey = 'labourCode' | 'description' | 'trade' | 'unit' | 'baseRate' | 'updatedAt';
 
 export const LabourLibraryView: React.FC = () => {
-  const { labour, customColumns, settings, duplicateLabour, deleteLabour, pushToast } = useApp();
+  const {
+    labour,
+    analyses,
+    customColumns,
+    settings,
+    duplicateLabour,
+    deleteLabour,
+    deleteLabourBulk,
+    pushToast,
+  } = useApp();
 
   const labCols = useMemo(
     () => customColumns.filter((c) => c.scope === 'labour'),
     [customColumns]
+  );
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateLabourGroups(labour, analyses),
+    [labour, analyses]
+  );
+  const duplicateCount = useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.items.length - 1, 0),
+    [duplicateGroups]
   );
 
   const [query, setQuery] = useState('');
@@ -42,6 +66,7 @@ export const LabourLibraryView: React.FC = () => {
   const [editing, setEditing] = useState<LabourRecord | null>(null);
   const [showCols, setShowCols] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showDuplicates, setShowDuplicates] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<LabourRecord | null>(null);
   const [historyTarget, setHistoryTarget] = useState<LabourRecord | null>(null);
 
@@ -112,6 +137,20 @@ export const LabourLibraryView: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDuplicates(true)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium whitespace-nowrap ${
+              duplicateCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ScanSearch className="h-3.5 w-3.5" />
+            {duplicateCount > 0
+              ? `Remove Duplicates (${duplicateCount})`
+              : 'Find Duplicates'}
+          </button>
           <button
             type="button"
             onClick={() => setShowCols(true)}
@@ -376,6 +415,17 @@ export const LabourLibraryView: React.FC = () => {
       <CustomColumnManager open={showCols} onClose={() => setShowCols(false)} scope="labour" />
 
       <ExcelImportModal open={showImport} onClose={() => setShowImport(false)} scope="labour" />
+
+      <DuplicateRecordsModal
+        open={showDuplicates}
+        onClose={() => setShowDuplicates(false)}
+        title="Remove Duplicate Labour Records"
+        emptyTitle="No duplicate labour entries found"
+        emptyMessage="All labour records in your library have unique normalized descriptions, units, trades, and codes."
+        recommendationNote="Recommended keepers prioritize records referenced by existing rate analyses, then those with rate history, then the most recently updated entry. Deleted duplicates are removed from both local storage and your synced cloud workspace."
+        groups={duplicateGroups}
+        onConfirmDelete={deleteLabourBulk}
+      />
 
       <LibraryRateHistoryModal
         open={Boolean(historyTarget)}

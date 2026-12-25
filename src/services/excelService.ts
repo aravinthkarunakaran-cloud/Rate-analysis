@@ -3,10 +3,21 @@ import {
   AppSettings,
   CustomColumnDefinition,
   LabourRecord,
+  MarkupRule,
   MaterialRecord,
   RateAnalysisRecord,
+  AnalysisRow,
+  ResourceType,
 } from '../types';
 import { calculateAnalysis, getBasisLabel } from '../utils/calculations';
+import {
+  generateNextCode,
+  generateUid,
+  normalizeText,
+  nowIso,
+  todayIsoDate,
+  toNumeric,
+} from '../utils/formatters';
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[^a-z0-9-_]+/gi, '_').replace(/_+/g, '_').slice(0, 60) || 'export';
@@ -377,4 +388,432 @@ export async function parseSpreadsheetFile(file: File): Promise<ParsedSpreadshee
     rows.push(obj);
   }
   return { headers, rows };
+}
+
+export const ANALYSIS_BULK_HEADERS = [
+  'Analysis Code',
+  'Item Description',
+  'Item Specification',
+  'Project Name',
+  'Location',
+  'Item Unit',
+  'Analysis Qty',
+  'Revision',
+  'Status',
+  'Prepared By',
+  'Analysis Date',
+  'Overhead %',
+  'Profit %',
+  'Resource Type',
+  'Library Code',
+  'Resource Description',
+  'Resource Specification',
+  'Resource Unit',
+  'Quantity',
+  'Rate',
+  'GST %',
+  'Remarks',
+] as const;
+
+export function downloadAnalysisBulkTemplate(format: 'csv' | 'xlsx' = 'csv'): void {
+  const sampleRows: Array<Record<(typeof ANALYSIS_BULK_HEADERS)[number], string | number>> = [
+    {
+      'Analysis Code': 'RA-0101',
+      'Item Description': 'Gypsum False Ceiling — Plain 12.5mm',
+      'Item Specification': 'Single layer 12.5mm gypsum board on GI perimeter & ceiling channels incl. jointing',
+      'Project Name': 'Office Fit-Out Phase 1',
+      Location: 'Floor 4',
+      'Item Unit': 'Sft',
+      'Analysis Qty': 1,
+      Revision: 'R0',
+      Status: 'Completed',
+      'Prepared By': 'Senior QS',
+      'Analysis Date': todayIsoDate(),
+      'Overhead %': 15,
+      'Profit %': 0,
+      'Resource Type': 'material',
+      'Library Code': 'MAT-0003',
+      'Resource Description': 'Gypsum Board 12.5mm',
+      'Resource Specification': 'Standard tapered edge board',
+      'Resource Unit': 'Sft',
+      Quantity: 1.05,
+      Rate: 19.4,
+      'GST %': 18,
+      Remarks: 'Sample multi-row rate analysis — keep same Analysis Code to group rows',
+    },
+    {
+      'Analysis Code': 'RA-0101',
+      'Item Description': 'Gypsum False Ceiling — Plain 12.5mm',
+      'Item Specification': 'Single layer 12.5mm gypsum board on GI perimeter & ceiling channels incl. jointing',
+      'Project Name': 'Office Fit-Out Phase 1',
+      Location: 'Floor 4',
+      'Item Unit': 'Sft',
+      'Analysis Qty': 1,
+      Revision: 'R0',
+      Status: 'Completed',
+      'Prepared By': 'Senior QS',
+      'Analysis Date': todayIsoDate(),
+      'Overhead %': 15,
+      'Profit %': 0,
+      'Resource Type': 'material',
+      'Library Code': '',
+      'Resource Description': 'GI Framing, Fasteners & Jointing Compound',
+      'Resource Specification': 'Ceiling section, perimeter channel, screws, tape',
+      'Resource Unit': 'Sft',
+      Quantity: 1,
+      Rate: 34.5,
+      'GST %': 18,
+      Remarks: '',
+    },
+    {
+      'Analysis Code': 'RA-0101',
+      'Item Description': 'Gypsum False Ceiling — Plain 12.5mm',
+      'Item Specification': 'Single layer 12.5mm gypsum board on GI perimeter & ceiling channels incl. jointing',
+      'Project Name': 'Office Fit-Out Phase 1',
+      Location: 'Floor 4',
+      'Item Unit': 'Sft',
+      'Analysis Qty': 1,
+      Revision: 'R0',
+      Status: 'Completed',
+      'Prepared By': 'Senior QS',
+      'Analysis Date': todayIsoDate(),
+      'Overhead %': 15,
+      'Profit %': 0,
+      'Resource Type': 'labour',
+      'Library Code': 'LAB-0003',
+      'Resource Description': 'Gypsum Ceiling Installation Labour',
+      'Resource Specification': 'Grid fixing, boarding & putty finishing',
+      'Resource Unit': 'Sft',
+      Quantity: 1,
+      Rate: 28,
+      'GST %': 0,
+      Remarks: '',
+    },
+    {
+      'Analysis Code': 'RA-0102',
+      'Item Description': 'Acrylic Emulsion Wall Painting — 2 Coats',
+      'Item Specification': '2 coats primer + 2 coats putty + 2 coats interior acrylic emulsion',
+      'Project Name': 'Office Fit-Out Phase 1',
+      Location: 'Floor 4',
+      'Item Unit': 'Sft',
+      'Analysis Qty': 1,
+      Revision: 'R0',
+      Status: 'Draft',
+      'Prepared By': 'Senior QS',
+      'Analysis Date': todayIsoDate(),
+      'Overhead %': 15,
+      'Profit %': 5,
+      'Resource Type': 'material',
+      'Library Code': '',
+      'Resource Description': 'Primer, Putty & Acrylic Emulsion Paint',
+      'Resource Specification': 'Approved interior matte finish',
+      'Resource Unit': 'Sft',
+      Quantity: 1,
+      Rate: 14.5,
+      'GST %': 18,
+      Remarks: 'Example #2 — rows with RA-0102 group into a second analysis',
+    },
+    {
+      'Analysis Code': 'RA-0102',
+      'Item Description': 'Acrylic Emulsion Wall Painting — 2 Coats',
+      'Item Specification': '2 coats primer + 2 coats putty + 2 coats interior acrylic emulsion',
+      'Project Name': 'Office Fit-Out Phase 1',
+      Location: 'Floor 4',
+      'Item Unit': 'Sft',
+      'Analysis Qty': 1,
+      Revision: 'R0',
+      Status: 'Draft',
+      'Prepared By': 'Senior QS',
+      'Analysis Date': todayIsoDate(),
+      'Overhead %': 15,
+      'Profit %': 5,
+      'Resource Type': 'labour',
+      'Library Code': '',
+      'Resource Description': 'Painting & Surface Preparation Labour',
+      'Resource Specification': 'Sanding, putty application & rolling',
+      'Resource Unit': 'Sft',
+      Quantity: 1,
+      Rate: 12,
+      'GST %': 0,
+      Remarks: '',
+    },
+  ];
+
+  const ws = XLSX.utils.json_to_sheet(sampleRows, { header: [...ANALYSIS_BULK_HEADERS] });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Rate Analysis Bulk');
+  XLSX.writeFile(wb, `FitOutRate_Bulk_Analysis_Template.${format}`, { bookType: format });
+}
+
+export interface BulkAnalysisParsedItem {
+  record: RateAnalysisRecord;
+  isDuplicate: boolean;
+  duplicateReason?: string;
+}
+
+export interface BulkAnalysisParseResult {
+  items: BulkAnalysisParsedItem[];
+  duplicateCount: number;
+  linkedRowCount: number;
+  warnings: string[];
+}
+
+function pickCell(row: Record<string, string | number>, aliases: string[]): string | number {
+  const keys = Object.keys(row);
+  for (const alias of aliases) {
+    const normAlias = alias.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const found = keys.find((k) => k.toLowerCase().replace(/[^a-z0-9]+/g, '') === normAlias);
+    if (found !== undefined) return row[found];
+  }
+  return '';
+}
+
+function normalizeResourceType(raw: unknown): ResourceType {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val.startsWith('lab')) return 'labour';
+  if (val.startsWith('eq') || val.startsWith('plant') || val.startsWith('mach')) return 'equipment';
+  if (val.startsWith('oth') || val.startsWith('misc')) return 'other';
+  return 'material';
+}
+
+function normalizeStatus(raw: unknown): RateAnalysisRecord['status'] {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'completed' || val === 'final' || val === 'approved') return 'Completed';
+  if (val === 'archived') return 'Archived';
+  return 'Draft';
+}
+
+export function parseBulkAnalysesFromSpreadsheet(
+  parsed: ParsedSpreadsheet,
+  ctx: {
+    existingAnalyses: RateAnalysisRecord[];
+    materials: MaterialRecord[];
+    labour: LabourRecord[];
+    defaultPreparedBy?: string;
+  }
+): BulkAnalysisParseResult {
+  const matByCode = new Map(
+    ctx.materials.map((m) => [m.materialCode.trim().toLowerCase(), m])
+  );
+  const labByCode = new Map(
+    ctx.labour.map((l) => [l.labourCode.trim().toLowerCase(), l])
+  );
+  const existingCodeSet = new Set(
+    ctx.existingAnalyses.map((a) => a.analysisCode.trim().toLowerCase()).filter(Boolean)
+  );
+  const existingItemSet = new Set(
+    ctx.existingAnalyses
+      .map((a) => `${normalizeText(a.itemDescription)}::${normalizeText(a.unit)}::${normalizeText(a.projectName || '')}`)
+      .filter((k) => !k.startsWith('::'))
+  );
+
+  const usedCodes = ctx.existingAnalyses.map((a) => a.analysisCode);
+  const warnings: string[] = [];
+  let linkedRowCount = 0;
+
+  interface GroupBucket {
+    rawCode: string;
+    itemDescription: string;
+    specification: string;
+    projectName: string;
+    projectLocation: string;
+    unit: string;
+    analysisQuantity: number;
+    revisionNumber: string;
+    status: RateAnalysisRecord['status'];
+    preparedBy: string;
+    analysisDate: string;
+    overheadPct: number;
+    profitPct: number;
+    remarks: string;
+    rows: AnalysisRow[];
+  }
+
+  const groupMap = new Map<string, GroupBucket>();
+
+  parsed.rows.forEach((rawRow, idx) => {
+    const rowNum = idx + 2;
+    const rawCode = String(
+      pickCell(rawRow, ['Analysis Code', 'RA Code', 'RA ID', 'Rate Analysis ID', 'Item Code'])
+    ).trim();
+    const itemDesc = String(
+      pickCell(rawRow, ['Item Description', 'Analysis Name', 'Work Item', 'Item'])
+    ).trim();
+    const resDesc = String(
+      pickCell(rawRow, ['Resource Description', 'Line Description', 'Material / Labour', 'Component', 'Resource Name'])
+    ).trim();
+
+    if (!itemDesc && !rawCode) {
+      warnings.push(`Row ${rowNum}: skipped — missing Analysis Code and Item Description.`);
+      return;
+    }
+    if (!resDesc) {
+      warnings.push(`Row ${rowNum}: skipped — missing Resource Description.`);
+      return;
+    }
+
+    const groupKey = rawCode
+      ? `code::${rawCode.toLowerCase()}`
+      : `desc::${normalizeText(itemDesc)}`;
+
+    const itemUnit = String(pickCell(rawRow, ['Item Unit', 'Output Unit', 'Analysis Unit'])).trim() || 'Sft';
+    const qtyRaw = toNumeric(pickCell(rawRow, ['Quantity', 'Qty', 'Consumption']), 0);
+    const rateRaw = toNumeric(pickCell(rawRow, ['Rate', 'Unit Rate', 'Base Rate']), 0);
+    const gstRaw = toNumeric(pickCell(rawRow, ['GST %', 'GST', 'Tax %']), 0);
+    const libCode = String(
+      pickCell(rawRow, ['Library Code', 'Material Code', 'Labour Code', 'Ref Code'])
+    ).trim();
+    const resType = normalizeResourceType(pickCell(rawRow, ['Resource Type', 'Type', 'Category']));
+    const resSpec = String(pickCell(rawRow, ['Resource Specification', 'Resource Spec', 'Line Spec'])).trim();
+    const resUnit = String(pickCell(rawRow, ['Resource Unit', 'Line Unit', 'Unit'])).trim() || itemUnit;
+
+    if (!groupMap.has(groupKey)) {
+      const analysisQty = Math.max(
+        0.0001,
+        toNumeric(pickCell(rawRow, ['Analysis Qty', 'Output Qty', 'Base Qty']), 1) || 1
+      );
+      const ovh = Math.max(0, toNumeric(pickCell(rawRow, ['Overhead %', 'OH %', 'OH&P %', 'Overhead']), 0));
+      const prof = Math.max(0, toNumeric(pickCell(rawRow, ['Profit %', 'Profit']), 0));
+      groupMap.set(groupKey, {
+        rawCode,
+        itemDescription: itemDesc || rawCode,
+        specification: String(pickCell(rawRow, ['Item Specification', 'Specification', 'Spec'])).trim(),
+        projectName: String(pickCell(rawRow, ['Project Name', 'Project'])).trim(),
+        projectLocation: String(pickCell(rawRow, ['Location', 'Project Location', 'Area'])).trim(),
+        unit: itemUnit,
+        analysisQuantity: analysisQty,
+        revisionNumber: String(pickCell(rawRow, ['Revision', 'Rev'])).trim() || 'R0',
+        status: normalizeStatus(pickCell(rawRow, ['Status'])),
+        preparedBy:
+          String(pickCell(rawRow, ['Prepared By', 'Author'])).trim() ||
+          ctx.defaultPreparedBy ||
+          '',
+        analysisDate: String(pickCell(rawRow, ['Analysis Date', 'Date'])).trim() || todayIsoDate(),
+        overheadPct: ovh,
+        profitPct: prof,
+        remarks: String(pickCell(rawRow, ['Remarks', 'Notes'])).trim(),
+        rows: [],
+      });
+    }
+
+    const bucket = groupMap.get(groupKey)!;
+    const libCodeKey = libCode.toLowerCase();
+    const matchedMat = resType === 'material' && libCodeKey ? matByCode.get(libCodeKey) : undefined;
+    const matchedLab = resType === 'labour' && libCodeKey ? labByCode.get(libCodeKey) : undefined;
+
+    let linkedLibraryId: string | undefined;
+    let linkedLibraryCode: string | undefined = libCode || undefined;
+    let libraryRateAtLink: number | undefined;
+    let effectiveRate = Math.max(0, rateRaw);
+    let effectiveGst = Math.max(0, Math.min(100, gstRaw));
+
+    if (matchedMat) {
+      linkedLibraryId = matchedMat.id;
+      linkedLibraryCode = matchedMat.materialCode;
+      libraryRateAtLink = matchedMat.baseRate;
+      if (effectiveRate === 0) effectiveRate = matchedMat.baseRate;
+      if (effectiveGst === 0) effectiveGst = matchedMat.gstPercent;
+      linkedRowCount++;
+    } else if (matchedLab) {
+      linkedLibraryId = matchedLab.id;
+      linkedLibraryCode = matchedLab.labourCode;
+      libraryRateAtLink = matchedLab.baseRate;
+      if (effectiveRate === 0) effectiveRate = matchedLab.baseRate;
+      linkedRowCount++;
+    }
+
+    if (qtyRaw <= 0) {
+      warnings.push(`Row ${rowNum} (${resDesc}): quantity is 0 — please verify after import.`);
+    }
+
+    bucket.rows.push({
+      id: generateUid('row'),
+      resourceType: resType,
+      linkedLibraryId,
+      linkedLibraryCode,
+      description: resDesc,
+      specification: resSpec,
+      unit: resUnit,
+      quantity: Math.max(0, qtyRaw),
+      rate: effectiveRate,
+      libraryRateAtLink,
+      gstPercent: resType === 'material' ? effectiveGst : undefined,
+      customFields: {},
+    });
+  });
+
+  const now = nowIso();
+  const items: BulkAnalysisParsedItem[] = [];
+  let duplicateCount = 0;
+
+  for (const bucket of groupMap.values()) {
+    const codeMatch = bucket.rawCode && existingCodeSet.has(bucket.rawCode.toLowerCase());
+    const itemKey = `${normalizeText(bucket.itemDescription)}::${normalizeText(bucket.unit)}::${normalizeText(bucket.projectName || '')}`;
+    const itemMatch = Boolean(bucket.itemDescription) && existingItemSet.has(itemKey);
+    const isDuplicate = Boolean(codeMatch || itemMatch);
+    if (isDuplicate) duplicateCount++;
+
+    const assignedCode =
+      bucket.rawCode && !usedCodes.some((c) => c.toLowerCase() === bucket.rawCode.toLowerCase())
+        ? bucket.rawCode
+        : generateNextCode(usedCodes, 'RA');
+    usedCodes.push(assignedCode);
+
+    const markups: MarkupRule[] = [];
+    if (bucket.overheadPct > 0) {
+      markups.push({
+        id: 'mk_overhead',
+        label: `Overhead (${bucket.overheadPct}%)`,
+        kind: 'overhead',
+        enabled: true,
+        basis: 'pct_direct_cost',
+        value: bucket.overheadPct,
+        order: 1,
+      });
+    }
+    if (bucket.profitPct > 0) {
+      markups.push({
+        id: 'mk_profit',
+        label: `Profit (${bucket.profitPct}%)`,
+        kind: 'profit',
+        enabled: true,
+        basis: 'pct_running_total',
+        value: bucket.profitPct,
+        order: 2,
+      });
+    }
+
+    const record: RateAnalysisRecord = {
+      id: generateUid('ra'),
+      analysisCode: assignedCode,
+      itemDescription: bucket.itemDescription,
+      specification: bucket.specification,
+      projectName: bucket.projectName,
+      projectLocation: bucket.projectLocation,
+      unit: bucket.unit,
+      analysisQuantity: bucket.analysisQuantity,
+      analysisDate: bucket.analysisDate,
+      revisionNumber: bucket.revisionNumber,
+      preparedBy: bucket.preparedBy,
+      status: bucket.status,
+      remarks: bucket.remarks,
+      rows: bucket.rows,
+      markups,
+      revisions: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    items.push({
+      record,
+      isDuplicate,
+      duplicateReason: codeMatch
+        ? `Analysis Code ${bucket.rawCode} already exists`
+        : itemMatch
+          ? 'Same item description, unit & project already exists'
+          : undefined,
+    });
+  }
+
+  return { items, duplicateCount, linkedRowCount, warnings };
 }

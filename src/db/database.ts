@@ -167,14 +167,38 @@ export const storageRepository = {
     await db.delete('labour', id);
   },
 
+  async deleteLabourBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('labour', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
+  },
+
   async saveAnalysis(record: RateAnalysisRecord): Promise<void> {
     const db = await getDb();
     await db.put('analyses', record);
   },
 
+  async saveAnalysesBulk(records: RateAnalysisRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('analyses', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
   async deleteAnalysis(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('analyses', id);
+  },
+
+  async deleteAnalysesBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('analyses', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
   },
 
   async saveCustomColumn(col: CustomColumnDefinition): Promise<void> {

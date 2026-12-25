@@ -11,6 +11,8 @@ import {
   LogOut,
   Menu,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Ruler,
   Settings,
   X,
@@ -59,6 +61,25 @@ export default function App() {
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('fitoutrate_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('fitoutrate_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const countFor = (id: NavRoute) => {
     if (id === 'register') return analyses.length;
@@ -100,11 +121,15 @@ export default function App() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col bg-slate-900 text-slate-100 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col bg-slate-900 text-slate-100 transition-all duration-200 lg:static ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        } ${
+          sidebarCollapsed
+            ? 'lg:w-0 lg:overflow-hidden lg:opacity-0 lg:pointer-events-none lg:translate-x-0'
+            : 'lg:w-64 lg:translate-x-0 lg:opacity-100'
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
+        <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5 whitespace-nowrap">
           <button
             type="button"
             onClick={() => {
@@ -115,14 +140,25 @@ export default function App() {
           >
             FitOutRate
           </button>
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(false)}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
-            aria-label="Close navigation menu"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Collapse side menu"
+              aria-label="Collapse side menu"
+              className="hidden rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:inline-flex"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+              aria-label="Close navigation menu"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="px-4 pt-4 pb-2">
@@ -241,6 +277,22 @@ export default function App() {
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {sidebarCollapsed && (
+            <div className="mb-4 hidden items-center justify-between border-b border-slate-200 pb-3 lg:flex">
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                title="Open side menu"
+              >
+                <PanelLeftOpen className="h-4 w-4 text-slate-600" />
+                Open Menu
+              </button>
+              <span className="font-display text-sm font-bold tracking-tight text-slate-900">
+                FitOutRate
+              </span>
+            </div>
+          )}
           {storageError && (
             <div className="mb-5 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
               Storage Error: {storageError}
