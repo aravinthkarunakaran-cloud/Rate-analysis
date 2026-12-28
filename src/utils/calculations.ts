@@ -120,9 +120,19 @@ export function getAnalysisWastageColId(customColumns: CustomColumnDefinition[])
     (c) =>
       c.scope === 'analysis' &&
       c.calcRule === 'multiply_qty_percent' &&
-      /wastage/i.test(c.name)
+      /wastage|waste/i.test(c.name)
   );
   return matched ? matched.id : 'cc_ra_wastage_pct';
+}
+
+/**
+ * Resolves an optional analysis-scoped custom column ID used for Make / Brand.
+ */
+export function getAnalysisMakeColId(customColumns: CustomColumnDefinition[]): string | null {
+  const matched = customColumns.find(
+    (c) => c.scope === 'analysis' && /\b(make|brand)\b/i.test(c.name)
+  );
+  return matched ? matched.id : null;
 }
 
 export const DEFAULT_MATERIAL_WASTAGE_PCT = 5;
@@ -140,7 +150,7 @@ export function getMaterialDefaultWastage(
     if (Number.isFinite(num)) return num;
   }
   const wastageCol = customColumns.find(
-    (c) => c.scope === 'material' && /wastage/i.test(c.name)
+    (c) => c.scope === 'material' && /wastage|waste/i.test(c.name)
   );
   if (wastageCol && fields[wastageCol.id] !== undefined && fields[wastageCol.id] !== '') {
     const num = toNumeric(fields[wastageCol.id], Number.NaN);
@@ -434,11 +444,22 @@ function applyMaterialToRow(
   if (!matches) return { row, changed: false };
 
   const wastageColId = getAnalysisWastageColId(customColumns);
+  const makeColId = getAnalysisMakeColId(customColumns);
   const matWastage = getMaterialDefaultWastage(mat, customColumns);
   const currentRowWastage = row.customFields?.[wastageColId];
+  const syncWastage = options?.syncWastage !== false;
+  const matBrand = mat.brand || '';
 
   let changed = false;
   const nextRow: AnalysisRow = { ...row };
+  let nextCustomFields: Record<string, string | number> | null = null;
+
+  const ensureCustomFields = () => {
+    if (!nextCustomFields) {
+      nextCustomFields = { ...(row.customFields || {}) };
+    }
+    return nextCustomFields;
+  };
 
   if (nextRow.linkedLibraryId !== mat.id) {
     nextRow.linkedLibraryId = mat.id;
@@ -454,6 +475,10 @@ function applyMaterialToRow(
   }
   if (nextRow.specification !== mat.specification) {
     nextRow.specification = mat.specification;
+    changed = true;
+  }
+  if ((nextRow.brand || '') !== matBrand) {
+    nextRow.brand = matBrand;
     changed = true;
   }
   if (nextRow.unit !== mat.unit) {
@@ -475,10 +500,22 @@ function applyMaterialToRow(
 
   const shouldSyncWastage =
     matWastage !== null &&
-    (options?.syncWastage || currentRowWastage === undefined || currentRowWastage === '');
-  if (shouldSyncWastage && Number(currentRowWastage) !== matWastage) {
-    nextRow.customFields = { ...(row.customFields || {}), [wastageColId]: matWastage };
+    (syncWastage || currentRowWastage === undefined || currentRowWastage === '');
+  if (shouldSyncWastage) {
+    const curNum = toNumeric(currentRowWastage, Number.NaN);
+    if (!Number.isFinite(curNum) || Math.abs(curNum - matWastage) > 0.0001) {
+      ensureCustomFields()[wastageColId] = matWastage;
+      changed = true;
+    }
+  }
+
+  if (makeColId && String(row.customFields?.[makeColId] ?? '') !== matBrand) {
+    ensureCustomFields()[makeColId] = matBrand;
     changed = true;
+  }
+
+  if (nextCustomFields) {
+    nextRow.customFields = nextCustomFields;
   }
 
   return { row: changed ? nextRow : row, changed };
@@ -516,16 +553,7 @@ function applyLabourToRow(
     changed = true;
   }
   const autoSpec = `${lab.trade} (${lab.rateBasis})`;
-  const prevAutoSpec =
-    options?.prevTrade && options?.prevRateBasis
-      ? `${options.prevTrade} (${options.prevRateBasis})`
-      : '';
-  const shouldUpdateSpec =
-    !row.specification ||
-    (prevAutoSpec && row.specification === prevAutoSpec) ||
-    (options?.prevTrade !== undefined && options.prevTrade !== lab.trade) ||
-    (options?.prevRateBasis !== undefined && options.prevRateBasis !== lab.rateBasis);
-  if (shouldUpdateSpec && nextRow.specification !== autoSpec) {
+  if (nextRow.specification !== autoSpec) {
     nextRow.specification = autoSpec;
     changed = true;
   }

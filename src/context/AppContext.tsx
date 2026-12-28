@@ -522,6 +522,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
 
+          // Ensure all linked Rate Analysis rows reflect exact live Material/Labour Library values
+          // (wastage %, make/brand, price, spec, unit, GST) right on boot
+          const bootSync = syncAnalysesWithLibraries(
+            finalAnalyses,
+            finalMaterials,
+            loaded.labour,
+            finalColumns,
+            { syncWastage: true }
+          );
+          if (bootSync.changedAnalyses.length > 0) {
+            finalAnalyses = bootSync.analyses;
+            await storageRepository.saveAnalysesBulk(bootSync.changedAnalyses);
+          }
+
           if (cancelled) return;
           setMaterials(finalMaterials);
           setLabour(loaded.labour);
@@ -677,20 +691,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
               }
 
+              localRef.current = { ...localRef.current, materials: items };
               setMaterials(items);
               if (items.length > 0) {
                 void storageRepository.saveMaterialsBulk(items).catch(() => {});
-                if (!first) {
-                  const synced = syncAnalysesWithLibraries(
-                    localRef.current.analyses,
-                    items,
-                    [],
-                    localRef.current.customColumns
-                  );
-                  if (synced.changedAnalyses.length > 0) {
-                    setAnalyses(synced.analyses);
-                    void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
-                  }
+                const synced = syncAnalysesWithLibraries(
+                  localRef.current.analyses,
+                  items,
+                  [],
+                  localRef.current.customColumns,
+                  { syncWastage: true }
+                );
+                if (synced.changedAnalyses.length > 0) {
+                  localRef.current = { ...localRef.current, analyses: synced.analyses };
+                  setAnalyses(synced.analyses);
+                  void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
                 }
               }
             }
@@ -700,20 +715,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const first = !gotFirstLab;
             gotFirstLab = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.labour.length === 0) {
+              localRef.current = { ...localRef.current, labour: items };
               setLabour(items);
               if (items.length > 0) {
                 void storageRepository.saveLabourBulk(items).catch(() => {});
-                if (!first) {
-                  const synced = syncAnalysesWithLibraries(
-                    localRef.current.analyses,
-                    [],
-                    items,
-                    localRef.current.customColumns
-                  );
-                  if (synced.changedAnalyses.length > 0) {
-                    setAnalyses(synced.analyses);
-                    void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
-                  }
+                const synced = syncAnalysesWithLibraries(
+                  localRef.current.analyses,
+                  [],
+                  items,
+                  localRef.current.customColumns,
+                  { syncWastage: true }
+                );
+                if (synced.changedAnalyses.length > 0) {
+                  localRef.current = { ...localRef.current, analyses: synced.analyses };
+                  setAnalyses(synced.analyses);
+                  void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
                 }
               }
             }
@@ -802,20 +818,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
               }
 
-              setAnalyses(items);
-              setActiveAnalysisId((prev) =>
-                prev && items.some((a) => a.id === prev) ? prev : items[0]?.id || null
+              const synced = syncAnalysesWithLibraries(
+                items,
+                localRef.current.materials,
+                localRef.current.labour,
+                localRef.current.customColumns,
+                { syncWastage: true }
               );
-              if (items.length > 0) {
-                void Promise.all(items.map((a) => storageRepository.saveAnalysis(a))).catch(() => {});
+              const nextAnalyses = synced.changedAnalyses.length > 0 ? synced.analyses : items;
+              localRef.current = { ...localRef.current, analyses: nextAnalyses };
+              setAnalyses(nextAnalyses);
+              setActiveAnalysisId((prev) =>
+                prev && nextAnalyses.some((a) => a.id === prev) ? prev : nextAnalyses[0]?.id || null
+              );
+              if (nextAnalyses.length > 0) {
+                void storageRepository.saveAnalysesBulk(nextAnalyses).catch(() => {});
               }
             }
           },
           onCustomColumns: (items) => {
             if (cancelled) return;
+            localRef.current = { ...localRef.current, customColumns: items };
             setCustomColumns(items);
             if (items.length > 0) {
               void Promise.all(items.map((c) => storageRepository.saveCustomColumn(c))).catch(() => {});
+              const synced = syncAnalysesWithLibraries(
+                localRef.current.analyses,
+                localRef.current.materials,
+                localRef.current.labour,
+                items,
+                { syncWastage: true }
+              );
+              if (synced.changedAnalyses.length > 0) {
+                localRef.current = { ...localRef.current, analyses: synced.analyses };
+                setAnalyses(synced.analyses);
+                void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
+              }
             }
           },
           onError: (msg) => {
@@ -1048,17 +1086,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       const prevAnalysesMap = new Map(localRef.current.analyses.map((a) => [a.id, a]));
-      const prevWastage = existing
-        ? getMaterialDefaultWastage(existing, localRef.current.customColumns)
-        : null;
-      const nextWastage = getMaterialDefaultWastage(record, localRef.current.customColumns);
       const synced = syncAnalysesWithMaterial(
         localRef.current.analyses,
         record,
         localRef.current.customColumns,
         {
           prevCode: existing?.materialCode,
-          syncWastage: prevWastage !== nextWastage,
+          syncWastage: true,
           timestamp,
         }
       );

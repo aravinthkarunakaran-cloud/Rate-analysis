@@ -82,6 +82,7 @@ export interface AnalysisRow {
   linkedLibraryCode?: string; // MAT-0001 / LAB-0001
   description: string; // Snapshot at time of selection
   specification: string; // Snapshot
+  brand?: string; // Make / Brand synced from Material Library
   unit: string; // Snapshot
   quantity: number; // Consumed per analysisQuantity
   rate: number; // Snapshot applied rate

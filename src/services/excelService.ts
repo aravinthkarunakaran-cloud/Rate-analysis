@@ -745,13 +745,18 @@ export function parseBulkAnalysesFromSpreadsheet(
     const rowObj: AnalysisRow = {
       id: generateUid('row'),
       resourceType: resType,
-      description: resDesc,
-      specification: resSpec,
-      unit: resUnit,
+      description: matchedMat ? matchedMat.name : matchedLab ? matchedLab.description : resDesc,
+      specification: matchedMat
+        ? matchedMat.specification
+        : matchedLab
+          ? `${matchedLab.trade} (${matchedLab.rateBasis})`
+          : resSpec,
+      unit: matchedMat ? matchedMat.unit : matchedLab ? matchedLab.unit : resUnit,
       quantity: Math.max(0, qtyRaw),
       rate: effectiveRate,
       customFields: rowCustomFields,
     };
+    if (matchedMat) rowObj.brand = matchedMat.brand || '';
     if (linkedLibraryId !== undefined) rowObj.linkedLibraryId = linkedLibraryId;
     if (linkedLibraryCode !== undefined) rowObj.linkedLibraryCode = linkedLibraryCode;
     if (libraryRateAtLink !== undefined) rowObj.libraryRateAtLink = libraryRateAtLink;

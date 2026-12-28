@@ -937,6 +937,7 @@ const syncedMatRow1 = matSyncRes.analyses[0].rows[0];
 assert.equal(syncedMatRow1.linkedLibraryCode, 'MAT-S1-NEW');
 assert.equal(syncedMatRow1.description, 'Fire Rated Gypsum Board');
 assert.equal(syncedMatRow1.specification, '15mm Pink Board');
+assert.equal(syncedMatRow1.brand, 'Gyproc');
 assert.equal(syncedMatRow1.unit, 'Sqm');
 assert.equal(syncedMatRow1.rate, 78);
 assert.equal(syncedMatRow1.libraryRateAtLink, 78);
@@ -946,16 +947,96 @@ assert.equal(syncedMatRow1.customFields.cc_wastage_test, 8);
 const syncedMatRow2 = matSyncRes.analyses[0].rows[1];
 assert.equal(syncedMatRow2.linkedLibraryId, 'mat_s1');
 assert.equal(syncedMatRow2.rate, 78);
+assert.equal(syncedMatRow2.brand, 'Gyproc');
 assert.equal(syncedMatRow2.customFields.cc_wastage_test, 8);
 // Unlinked manual row untouched and labour row untouched
 assert.equal(matSyncRes.analyses[0].rows[2].rate, 20);
 assert.equal(matSyncRes.analyses[0].rows[3].rate, 999);
 
-// When syncWastage is false, existing row wastage is preserved while blank wastage gets library default
+// When syncWastage is explicitly false, existing row wastage is preserved
 const matNoWasteSync = syncAnalysesWithMaterial([syncBaseAnalysis], updatedMat, syncCustomCols, {
   syncWastage: false,
 });
 assert.equal(matNoWasteSync.analyses[0].rows[0].customFields.cc_wastage_test, 5);
+
+// Default sync (omitting syncWastage) ALWAYS reflects Tile/Granite wastage, Make/Brand, price, spec, unit
+const tileMakeCols: CustomColumnDefinition[] = [
+  ...syncCustomCols,
+  {
+    id: 'cc_make_test',
+    scope: 'analysis',
+    name: 'Make',
+    dataType: 'text',
+    calcRule: 'informational',
+    createdAt: '',
+    updatedAt: '',
+  },
+];
+const tileMat: MaterialRecord = {
+  ...updatedMat,
+  id: 'mat_tile',
+  materialCode: 'MAT-TILE',
+  name: 'Vitrified Tile 600x600',
+  specification: 'Double Charge',
+  brand: 'Kajaria',
+  unit: 'Sft',
+  baseRate: 65,
+  customFields: { cc_mat_wastage: 10 },
+};
+const graniteMat: MaterialRecord = {
+  ...updatedMat,
+  id: 'mat_granite',
+  materialCode: 'MAT-GRAN',
+  name: 'Granite Slab 18mm',
+  specification: 'Flamed Finish',
+  brand: 'Black Galaxy',
+  unit: 'Sft',
+  baseRate: 185,
+  customFields: { cc_mat_wastage: 15 },
+};
+const flooringRa: RateAnalysisRecord = {
+  ...syncBaseAnalysis,
+  id: 'ra_floor',
+  rows: [
+    {
+      id: 'fr_tile',
+      resourceType: 'material',
+      linkedLibraryId: 'mat_tile',
+      linkedLibraryCode: 'MAT-TILE',
+      description: 'Old Tile',
+      specification: 'Old',
+      brand: 'Old Make',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 50,
+      customFields: { cc_wastage_test: 5 },
+    },
+    {
+      id: 'fr_gran',
+      resourceType: 'material',
+      linkedLibraryId: 'mat_granite',
+      linkedLibraryCode: 'MAT-GRAN',
+      description: 'Old Granite',
+      specification: 'Old',
+      brand: '',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 140,
+      customFields: { cc_wastage_test: 5 },
+    },
+  ],
+};
+const defaultFloorSync = syncAnalysesWithLibraries([flooringRa], [tileMat, graniteMat], [], tileMakeCols);
+assert.equal(defaultFloorSync.changedAnalyses.length, 1);
+assert.equal(defaultFloorSync.analyses[0].rows[0].customFields.cc_wastage_test, 10);
+assert.equal(defaultFloorSync.analyses[0].rows[0].brand, 'Kajaria');
+assert.equal(defaultFloorSync.analyses[0].rows[0].customFields.cc_make_test, 'Kajaria');
+assert.equal(defaultFloorSync.analyses[0].rows[0].rate, 65);
+assert.equal(defaultFloorSync.analyses[0].rows[0].specification, 'Double Charge');
+assert.equal(defaultFloorSync.analyses[0].rows[1].customFields.cc_wastage_test, 15);
+assert.equal(defaultFloorSync.analyses[0].rows[1].brand, 'Black Galaxy');
+assert.equal(defaultFloorSync.analyses[0].rows[1].customFields.cc_make_test, 'Black Galaxy');
+assert.equal(defaultFloorSync.analyses[0].rows[1].rate, 185);
 
 const updatedLab: LabourRecord = {
   id: 'lab_s1',

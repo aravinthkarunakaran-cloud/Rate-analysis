@@ -31,6 +31,7 @@ import {
   calculateAnalysis,
   DEFAULT_MATERIAL_WASTAGE_PCT,
   findStaleRows,
+  getAnalysisMakeColId,
   getAnalysisWastageColId,
   getBasisLabel,
   getCalcRuleLabel,
@@ -267,12 +268,14 @@ export const RateAnalysisBuilderView: React.FC = () => {
   useEffect(() => {
     if (!draft) return;
     const res = syncAnalysesWithLibraries([draft], materials, labour, customColumns, {
+      syncWastage: true,
       timestamp: draft.updatedAt,
     });
     if (res.changedAnalyses.length > 0) {
       setDraft((prev) => {
         if (!prev) return prev;
         const inner = syncAnalysesWithLibraries([prev], materials, labour, customColumns, {
+          syncWastage: true,
           timestamp: prev.updatedAt,
         });
         return inner.changedAnalyses[0] || prev;
@@ -341,6 +344,9 @@ export const RateAnalysisBuilderView: React.FC = () => {
   const addMaterialRow = (mat: MaterialRecord) => {
     const wastage = getMaterialDefaultWastage(mat, customColumns) ?? DEFAULT_MATERIAL_WASTAGE_PCT;
     const wastageColId = getAnalysisWastageColId(customColumns);
+    const makeColId = getAnalysisMakeColId(customColumns);
+    const rowCustomFields: Record<string, string | number> = { [wastageColId]: wastage };
+    if (makeColId) rowCustomFields[makeColId] = mat.brand || '';
     const newRow: AnalysisRow = {
       id: generateUid('row'),
       resourceType: 'material',
@@ -348,12 +354,13 @@ export const RateAnalysisBuilderView: React.FC = () => {
       linkedLibraryCode: mat.materialCode,
       description: mat.name,
       specification: mat.specification,
+      brand: mat.brand || '',
       unit: mat.unit,
       quantity: 1,
       rate: mat.baseRate,
       libraryRateAtLink: mat.baseRate,
       gstPercent: mat.gstPercent,
-      customFields: { [wastageColId]: wastage },
+      customFields: rowCustomFields,
     };
     updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }), true);
   };
@@ -925,7 +932,8 @@ export const RateAnalysisBuilderView: React.FC = () => {
                     <th className="w-10 px-3 py-2.5 text-center font-semibold">#</th>
                     <th className="w-28 px-2 py-2.5 font-semibold">Type</th>
                     <th className="min-w-[230px] px-2 py-2.5 font-semibold">Item / Description</th>
-                    <th className="min-w-[180px] px-2 py-2.5 font-semibold">Specification</th>
+                    <th className="min-w-[170px] px-2 py-2.5 font-semibold">Specification</th>
+                    <th className="min-w-[120px] px-2 py-2.5 font-semibold">Make / Brand</th>
                     <th className="w-20 px-2 py-2.5 font-semibold">Unit</th>
                     <th className="w-28 px-2 py-2.5 text-right font-semibold">Qty</th>
                     <th className="w-28 px-2 py-2.5 text-right font-semibold">
@@ -996,6 +1004,17 @@ export const RateAnalysisBuilderView: React.FC = () => {
                               updateRow(cr.row.id, { specification: e.target.value })
                             }
                             placeholder="Spec"
+                            className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-700 focus:border-teal-700 focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            value={cr.row.brand || ''}
+                            onChange={(e) =>
+                              updateRow(cr.row.id, { brand: e.target.value })
+                            }
+                            placeholder={cr.row.resourceType === 'material' ? 'Make' : '—'}
                             className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-700 focus:border-teal-700 focus:outline-none"
                           />
                         </td>
@@ -1174,6 +1193,28 @@ export const RateAnalysisBuilderView: React.FC = () => {
                       onChange={(e) => updateRow(cr.row.id, { description: e.target.value })}
                       className="w-full rounded border border-slate-300 px-2.5 py-2 text-xs font-medium"
                     />
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-slate-500">Spec</label>
+                        <input
+                          type="text"
+                          value={cr.row.specification}
+                          onChange={(e) => updateRow(cr.row.id, { specification: e.target.value })}
+                          placeholder="Spec"
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-slate-500">Make / Brand</label>
+                        <input
+                          type="text"
+                          value={cr.row.brand || ''}
+                          onChange={(e) => updateRow(cr.row.id, { brand: e.target.value })}
+                          placeholder={cr.row.resourceType === 'material' ? 'Make' : '—'}
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-[11px]"
+                        />
+                      </div>
+                    </div>
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className="text-[10px] text-slate-500">Unit</label>

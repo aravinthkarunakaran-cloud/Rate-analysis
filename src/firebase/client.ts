@@ -5,8 +5,7 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -15,17 +14,18 @@ export const app = initializeApp(firebaseConfig);
 
 let firestoreInstance: Firestore;
 try {
+  // FitOutRate already maintains its own IndexedDB offline store (storageRepository).
+  // Using memoryLocalCache avoids multi-tab IndexedDB primary lease contention
+  // ("Failed to obtain primary lease for action 'Collect garbage' / 'Backfill Indexes'")
+  // while keeping real-time multi-user onSnapshot sync instantaneous across all tabs.
   firestoreInstance = initializeFirestore(
     app,
     {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
+      localCache: memoryLocalCache(),
     },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
-  // Fallback if browser disables IndexedDB persistence (e.g., restricted private mode)
   firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 

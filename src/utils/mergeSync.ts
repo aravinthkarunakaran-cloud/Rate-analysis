@@ -112,6 +112,7 @@ function mergeRow(base: AnalysisRow, local: AnalysisRow, remote: AnalysisRow): A
     ),
     description: mergeScalar(base.description, local.description, remote.description),
     specification: mergeScalar(base.specification, local.specification, remote.specification),
+    brand: mergeScalar(base.brand, local.brand, remote.brand),
     unit: mergeScalar(base.unit, local.unit, remote.unit),
     quantity: mergeScalar(base.quantity, local.quantity, remote.quantity),
     rate: mergeScalar(base.rate, local.rate, remote.rate),
@@ -122,6 +123,7 @@ function mergeRow(base: AnalysisRow, local: AnalysisRow, remote: AnalysisRow): A
     ),
     gstPercent: mergeScalar(base.gstPercent, local.gstPercent, remote.gstPercent),
     customFields: mergeStringNumberMap(base.customFields, local.customFields, remote.customFields),
+    remarks: mergeScalar(base.remarks, local.remarks, remote.remarks),
   };
 }
 
