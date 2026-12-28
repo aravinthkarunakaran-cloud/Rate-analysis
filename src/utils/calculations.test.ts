@@ -4,7 +4,17 @@ import {
   ensureDefaultTransportMarkup,
   findStaleRows,
   getMaterialDefaultWastage,
+  syncAnalysesWithLabour,
+  syncAnalysesWithLibraries,
+  syncAnalysesWithMaterial,
 } from './calculations.ts';
+import {
+  haveAnalysisContentsChanged,
+  mergeLabourRecord,
+  mergeMaterialRecord,
+  mergeRateAnalysis,
+  mergeSettings,
+} from './mergeSync.ts';
 import { calculateCarpentryStorage } from './carpentry.ts';
 import { computeCuttingSchedule } from './cuttingSchedule.ts';
 import { explodeBomProject } from '../services/bomExportService.ts';
@@ -818,4 +828,365 @@ assert.equal(
   null
 );
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, and backup tests passed.');
+// 15. Immediate library-to-analysis sync (material, labour, and combined)
+const syncCustomCols: CustomColumnDefinition[] = [
+  {
+    id: 'cc_wastage_test',
+    scope: 'analysis',
+    name: 'Wastage %',
+    dataType: 'percentage',
+    calcRule: 'multiply_qty_percent',
+    defaultValue: 5,
+    createdAt: '',
+    updatedAt: '',
+  },
+  {
+    id: 'cc_mat_wastage',
+    scope: 'material',
+    name: 'Default Wastage %',
+    dataType: 'percentage',
+    calcRule: 'informational',
+    defaultValue: 5,
+    createdAt: '',
+    updatedAt: '',
+  },
+];
+
+const syncBaseAnalysis: RateAnalysisRecord = {
+  ...sampleRa,
+  id: 'ra_sync_1',
+  analysisCode: 'RA-SYNC-1',
+  rows: [
+    {
+      id: 'sr_mat_id',
+      resourceType: 'material',
+      linkedLibraryId: 'mat_s1',
+      linkedLibraryCode: 'MAT-S1',
+      description: 'Old Board Name',
+      specification: 'Old Spec',
+      unit: 'Sft',
+      quantity: 2,
+      rate: 50,
+      libraryRateAtLink: 50,
+      gstPercent: 12,
+      customFields: { cc_wastage_test: 5 },
+    },
+    {
+      id: 'sr_mat_code',
+      resourceType: 'material',
+      linkedLibraryCode: 'MAT-S1-OLD',
+      description: 'Legacy Code Row',
+      specification: '',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 40,
+      customFields: {},
+    },
+    {
+      id: 'sr_lab_id',
+      resourceType: 'labour',
+      linkedLibraryId: 'lab_s1',
+      linkedLibraryCode: 'LAB-S1',
+      description: 'Old Labour Desc',
+      specification: 'Carpentry (Per Unit)',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 20,
+      libraryRateAtLink: 20,
+      customFields: {},
+    },
+    {
+      id: 'sr_manual',
+      resourceType: 'material',
+      description: 'Unlinked Custom Item',
+      specification: 'Manual',
+      unit: 'Nos',
+      quantity: 1,
+      rate: 999,
+      customFields: {},
+    },
+  ],
+};
+
+const updatedMat: MaterialRecord = {
+  id: 'mat_s1',
+  materialCode: 'MAT-S1-NEW',
+  name: 'Fire Rated Gypsum Board',
+  specification: '15mm Pink Board',
+  category: 'Gypsum',
+  unit: 'Sqm',
+  baseRate: 78,
+  gstPercent: 18,
+  supplier: 'Saint-Gobain',
+  brand: 'Gyproc',
+  remarks: '',
+  customFields: { cc_mat_wastage: 8 },
+  rateHistory: [],
+  createdAt: '',
+  updatedAt: '2026-12-27T12:00:00.000Z',
+};
+
+const matSyncRes = syncAnalysesWithMaterial([syncBaseAnalysis], updatedMat, syncCustomCols, {
+  prevCode: 'MAT-S1-OLD',
+  syncWastage: true,
+  timestamp: '2026-12-27T12:05:00.000Z',
+});
+assert.equal(matSyncRes.changedAnalyses.length, 1);
+assert.equal(matSyncRes.updatedRowCount, 2);
+const syncedMatRow1 = matSyncRes.analyses[0].rows[0];
+assert.equal(syncedMatRow1.linkedLibraryCode, 'MAT-S1-NEW');
+assert.equal(syncedMatRow1.description, 'Fire Rated Gypsum Board');
+assert.equal(syncedMatRow1.specification, '15mm Pink Board');
+assert.equal(syncedMatRow1.unit, 'Sqm');
+assert.equal(syncedMatRow1.rate, 78);
+assert.equal(syncedMatRow1.libraryRateAtLink, 78);
+assert.equal(syncedMatRow1.gstPercent, 18);
+assert.equal(syncedMatRow1.customFields.cc_wastage_test, 8);
+// Row matched via prevCode also updated and re-linked by id
+const syncedMatRow2 = matSyncRes.analyses[0].rows[1];
+assert.equal(syncedMatRow2.linkedLibraryId, 'mat_s1');
+assert.equal(syncedMatRow2.rate, 78);
+assert.equal(syncedMatRow2.customFields.cc_wastage_test, 8);
+// Unlinked manual row untouched and labour row untouched
+assert.equal(matSyncRes.analyses[0].rows[2].rate, 20);
+assert.equal(matSyncRes.analyses[0].rows[3].rate, 999);
+
+// When syncWastage is false, existing row wastage is preserved while blank wastage gets library default
+const matNoWasteSync = syncAnalysesWithMaterial([syncBaseAnalysis], updatedMat, syncCustomCols, {
+  syncWastage: false,
+});
+assert.equal(matNoWasteSync.analyses[0].rows[0].customFields.cc_wastage_test, 5);
+
+const updatedLab: LabourRecord = {
+  id: 'lab_s1',
+  labourCode: 'LAB-S1-NEW',
+  description: 'Acoustic Partition Fixing',
+  trade: 'Drywall',
+  rateBasis: 'Per Day',
+  unit: 'Day',
+  baseRate: 35,
+  productivity: 1,
+  contractor: 'Team B',
+  remarks: '',
+  customFields: {},
+  rateHistory: [],
+  createdAt: '',
+  updatedAt: '2026-12-27T12:10:00.000Z',
+};
+
+const labSyncRes = syncAnalysesWithLabour([syncBaseAnalysis], updatedLab, {
+  prevCode: 'LAB-S1',
+  prevTrade: 'Carpentry',
+  prevRateBasis: 'Per Unit',
+  timestamp: '2026-12-27T12:15:00.000Z',
+});
+assert.equal(labSyncRes.changedAnalyses.length, 1);
+assert.equal(labSyncRes.updatedRowCount, 1);
+const syncedLabRow = labSyncRes.analyses[0].rows[2];
+assert.equal(syncedLabRow.linkedLibraryCode, 'LAB-S1-NEW');
+assert.equal(syncedLabRow.description, 'Acoustic Partition Fixing');
+assert.equal(syncedLabRow.specification, 'Drywall (Per Day)');
+assert.equal(syncedLabRow.unit, 'Day');
+assert.equal(syncedLabRow.rate, 35);
+assert.equal(syncedLabRow.libraryRateAtLink, 35);
+
+// Combined pass updates both material and labour linked rows
+const bothSync = syncAnalysesWithLibraries(
+  [syncBaseAnalysis],
+  [updatedMat],
+  [updatedLab],
+  syncCustomCols,
+  { syncWastage: true }
+);
+assert.equal(bothSync.changedAnalyses.length, 1);
+assert.equal(bothSync.updatedRowCount, 2); // sr_mat_id + sr_lab_id (MAT-S1-OLD already unmapped in combined pass)
+assert.equal(bothSync.analyses[0].rows[0].rate, 78);
+assert.equal(bothSync.analyses[0].rows[2].rate, 35);
+
+// 16. Real-time multi-user 3-way conflict-free merge
+const mergeBase: RateAnalysisRecord = {
+  ...sampleRa,
+  id: 'ra_merge_1',
+  projectName: 'Tower A',
+  remarks: 'Initial',
+  updatedAt: '2026-12-27T10:00:00.000Z',
+  rows: [
+    {
+      id: 'mr1',
+      resourceType: 'material',
+      description: 'Gypsum Board',
+      specification: '12.5mm',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 25,
+      customFields: { cc_wastage: 5 },
+    },
+    {
+      id: 'mr2',
+      resourceType: 'labour',
+      description: 'Fixing',
+      specification: '',
+      unit: 'Sft',
+      quantity: 1,
+      rate: 15,
+      customFields: {},
+    },
+    {
+      id: 'mr3',
+      resourceType: 'material',
+      description: 'Screw',
+      specification: '',
+      unit: 'Nos',
+      quantity: 10,
+      rate: 2,
+      customFields: {},
+    },
+  ],
+  markups: [
+    { id: 'mk_tr', label: 'Transport', kind: 'transport', enabled: true, basis: 'pct_direct_cost', value: 3, order: 1 },
+    { id: 'mk_oh', label: 'Overhead', kind: 'overhead', enabled: true, basis: 'pct_direct_cost', value: 15, order: 2 },
+  ],
+  revisions: [
+    {
+      id: 'rev_0',
+      revisionNumber: 'R0',
+      savedAt: '2026-12-27T09:00:00.000Z',
+      savedBy: 'Aravinth',
+      note: 'Base',
+      finalUnitRate: 40,
+      grandTotal: 40,
+      materialSubtotal: 25,
+      labourSubtotal: 15,
+      equipmentSubtotal: 0,
+      otherSubtotal: 0,
+      directCost: 40,
+      rows: [],
+      markups: [],
+      analysisQuantity: 1,
+      specification: '',
+    },
+  ],
+};
+
+// User A edits projectName, mr1.quantity, deletes untouched mr3, and adds rev_a
+const userADraft: RateAnalysisRecord = {
+  ...mergeBase,
+  projectName: 'Tower A - Phase 2',
+  updatedAt: '2026-12-27T10:01:00.000Z',
+  rows: [
+    { ...mergeBase.rows[0], quantity: 2.5 },
+    mergeBase.rows[1],
+  ],
+  revisions: [
+    { ...mergeBase.revisions[0], id: 'rev_a', revisionNumber: 'R1', savedAt: '2026-12-27T10:01:00.000Z' },
+    ...mergeBase.revisions,
+  ],
+};
+
+// User B simultaneously edits remarks, mr1.customFields.cc_wastage, mr2.rate, adds mr4, disables mk_oh, and adds rev_b
+const userBRemote: RateAnalysisRecord = {
+  ...mergeBase,
+  remarks: 'Updated by User B',
+  updatedAt: '2026-12-27T10:01:05.000Z',
+  rows: [
+    { ...mergeBase.rows[0], customFields: { cc_wastage: 8 } },
+    { ...mergeBase.rows[1], rate: 18 },
+    mergeBase.rows[2],
+    {
+      id: 'mr4',
+      resourceType: 'material',
+      description: 'Jointing Compound',
+      specification: '',
+      unit: 'Kg',
+      quantity: 0.5,
+      rate: 90,
+      customFields: {},
+    },
+  ],
+  markups: [
+    mergeBase.markups[0],
+    { ...mergeBase.markups[1], enabled: false },
+  ],
+  revisions: [
+    { ...mergeBase.revisions[0], id: 'rev_b', revisionNumber: 'R1', savedAt: '2026-12-27T10:01:05.000Z' },
+    ...mergeBase.revisions,
+  ],
+};
+
+const mergedRa = mergeRateAnalysis(mergeBase, userADraft, userBRemote);
+assert.equal(mergedRa.projectName, 'Tower A - Phase 2');
+assert.equal(mergedRa.remarks, 'Updated by User B');
+assert.equal(mergedRa.rows.length, 3); // mr1, mr2, mr4 (mr3 stayed deleted)
+const mRow1 = mergedRa.rows.find((r) => r.id === 'mr1')!;
+assert.equal(mRow1.quantity, 2.5); // from User A
+assert.equal(mRow1.customFields.cc_wastage, 8); // from User B on SAME row!
+assert.equal(mergedRa.rows.find((r) => r.id === 'mr2')!.rate, 18); // from User B
+assert.ok(mergedRa.rows.some((r) => r.id === 'mr4')); // added by User B
+assert.equal(mergedRa.markups.find((m) => m.id === 'mk_oh')!.enabled, false); // from User B
+assert.equal(mergedRa.revisions.length, 3); // rev_0 + rev_a + rev_b unioned
+
+// Delete vs Edit conflict: keep teammate's edited row rather than dropping work
+const userBEditedMr3: RateAnalysisRecord = {
+  ...mergeBase,
+  rows: [mergeBase.rows[0], mergeBase.rows[1], { ...mergeBase.rows[2], rate: 5 }],
+};
+const mergedDeleteVsEdit = mergeRateAnalysis(mergeBase, userADraft, userBEditedMr3);
+assert.ok(mergedDeleteVsEdit.rows.some((r) => r.id === 'mr3' && r.rate === 5));
+
+// Timestamp-only change is ignored by haveAnalysisContentsChanged
+assert.equal(
+  haveAnalysisContentsChanged(mergeBase, { ...mergeBase, updatedAt: '2026-12-27T15:00:00.000Z' }),
+  false
+);
+assert.equal(
+  haveAnalysisContentsChanged(mergeBase, { ...mergeBase, remarks: 'Different' }),
+  true
+);
+
+// Material & Labour concurrent merges preserve both users' fields and rateHistory
+const matBase = { ...updatedMat, baseRate: 70, supplier: 'Supplier A', rateHistory: [] };
+const matA = {
+  ...matBase,
+  baseRate: 80,
+  rateHistory: [{ id: 'h1', date: '2026-12-27T10:00:00.000Z', previousRate: 70, newRate: 80, note: 'A' }],
+};
+const matB = {
+  ...matBase,
+  supplier: 'Supplier B',
+  rateHistory: [{ id: 'h2', date: '2026-12-27T10:00:05.000Z', previousRate: 70, newRate: 70, note: 'B' }],
+};
+const mergedMat = mergeMaterialRecord(matBase, matA, matB);
+assert.equal(mergedMat.baseRate, 80);
+assert.equal(mergedMat.supplier, 'Supplier B');
+assert.equal(mergedMat.rateHistory.length, 2);
+
+const labBase = { ...updatedLab, baseRate: 30, contractor: 'Team A' };
+const labA = { ...labBase, baseRate: 40 };
+const labB = { ...labBase, contractor: 'Team C' };
+const mergedLab = mergeLabourRecord(labBase, labA, labB);
+assert.equal(mergedLab.baseRate, 40);
+assert.equal(mergedLab.contractor, 'Team C');
+
+const setBase = {
+  companyName: 'Old Co',
+  companyAddress: '',
+  companyLogoDataUrl: '',
+  defaultPreparedBy: 'Old',
+  defaultReportTitle: 'Rate Analysis',
+  currencyCode: 'INR',
+  currencySymbol: '₹',
+  decimalPrecision: 2,
+  includeSignatureBlock: true,
+  signatureLabels: ['Prepared By', 'Checked By', 'Approved By'] as [string, string, string],
+  defaultMarkups: [],
+  hasSeededSampleData: true,
+};
+const mergedSet = mergeSettings(
+  setBase,
+  { ...setBase, companyName: 'New Co' },
+  { ...setBase, defaultPreparedBy: 'Aravinth' }
+);
+assert.equal(mergedSet.companyName, 'New Co');
+assert.equal(mergedSet.defaultPreparedBy, 'Aravinth');
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, and backup tests passed.');

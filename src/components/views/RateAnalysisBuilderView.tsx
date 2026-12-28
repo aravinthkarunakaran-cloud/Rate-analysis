@@ -35,7 +35,12 @@ import {
   getBasisLabel,
   getCalcRuleLabel,
   getMaterialDefaultWastage,
+  syncAnalysesWithLibraries,
 } from '../../utils/calculations';
+import {
+  haveAnalysisContentsChanged,
+  mergeRateAnalysis,
+} from '../../utils/mergeSync';
 import {
   formatCurrency,
   formatNumber,
@@ -166,7 +171,18 @@ export const RateAnalysisBuilderView: React.FC = () => {
 
   const [draft, setDraft] = useState<RateAnalysisRecord | null>(sourceRecord);
   const [isDirty, setIsDirty] = useState(false);
+  const baseRef = useRef<RateAnalysisRecord | null>(
+    sourceRecord ? JSON.parse(JSON.stringify(sourceRecord)) : null
+  );
+  const draftRef = useRef<RateAnalysisRecord | null>(draft);
+  const isDirtyRef = useRef(isDirty);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingImmediateRef = useRef(false);
+  const editVersionRef = useRef(0);
+  const saveAnalysisRef = useRef(saveAnalysis);
+  draftRef.current = draft;
+  isDirtyRef.current = isDirty;
+  saveAnalysisRef.current = saveAnalysis;
 
   const [pickerType, setPickerType] = useState<'material' | 'labour' | null>(null);
   const [addNewType, setAddNewType] = useState<'material' | 'labour' | null>(null);
@@ -177,32 +193,127 @@ export const RateAnalysisBuilderView: React.FC = () => {
   const [revNote, setRevNote] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
-  // Sync draft when switching selected analysis
+  const flushDraft = (submittedDraft: RateAnalysisRecord | null, baseSnap: RateAnalysisRecord | null) => {
+    if (!submittedDraft) return;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!haveAnalysisContentsChanged(baseSnap, submittedDraft)) {
+      if (draftRef.current?.id === submittedDraft.id) {
+        setIsDirty(false);
+      }
+      return;
+    }
+    const versionAtSend = editVersionRef.current;
+    void saveAnalysisRef
+      .current(submittedDraft, true, baseSnap)
+      .then((saved) => {
+        if (draftRef.current?.id !== saved.id) return;
+        baseRef.current = JSON.parse(JSON.stringify(saved));
+        if (editVersionRef.current === versionAtSend) {
+          if (haveAnalysisContentsChanged(submittedDraft, saved)) {
+            setDraft(JSON.parse(JSON.stringify(saved)));
+          }
+          setIsDirty(false);
+        } else if (draftRef.current && haveAnalysisContentsChanged(submittedDraft, saved)) {
+          // User kept typing while save ran; merge remote additions into the newer local draft
+          const merged = mergeRateAnalysis(submittedDraft, draftRef.current, saved);
+          setDraft(merged);
+        }
+      })
+      .catch(() => {
+        // Error already surfaced via toast and cloudError state
+      });
+  };
+
+  // Sync draft when switching selected analysis or live-merging remote updates from teammates
   useEffect(() => {
-    if (sourceRecord && sourceRecord.id !== draft?.id) {
-      setDraft(JSON.parse(JSON.stringify(sourceRecord)));
+    if (sourceRecord && sourceRecord.id !== draftRef.current?.id) {
+      // Flush any unsaved edits from the previous analysis before switching
+      if (isDirtyRef.current && draftRef.current) {
+        flushDraft(draftRef.current, baseRef.current);
+      }
+      const cloned: RateAnalysisRecord = JSON.parse(JSON.stringify(sourceRecord));
+      baseRef.current = JSON.parse(JSON.stringify(sourceRecord));
+      setDraft(cloned);
       setIsDirty(false);
+      editVersionRef.current = 0;
+    } else if (sourceRecord && draftRef.current && sourceRecord.id === draftRef.current.id) {
+      const contentChangedVsBase = haveAnalysisContentsChanged(baseRef.current, sourceRecord);
+      if (!contentChangedVsBase) return;
+
+      const prevBase = baseRef.current;
+      baseRef.current = JSON.parse(JSON.stringify(sourceRecord));
+
+      if (!isDirtyRef.current) {
+        setDraft(JSON.parse(JSON.stringify(sourceRecord)));
+      } else {
+        // Conflict-free 3-way merge so teammates' edits appear immediately without dropping local work
+        const merged = mergeRateAnalysis(prevBase, draftRef.current, sourceRecord);
+        if (haveAnalysisContentsChanged(draftRef.current, merged)) {
+          setDraft(merged);
+        }
+        setIsDirty(haveAnalysisContentsChanged(sourceRecord, merged));
+      }
     } else if (!sourceRecord) {
+      baseRef.current = null;
       setDraft(null);
       setIsDirty(false);
     }
-  }, [sourceRecord?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sourceRecord]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Debounced autosave to IndexedDB
+  // Keep linked library rows in the active draft live-synced even while editing
+  useEffect(() => {
+    if (!draft) return;
+    const res = syncAnalysesWithLibraries([draft], materials, labour, customColumns, {
+      timestamp: draft.updatedAt,
+    });
+    if (res.changedAnalyses.length > 0) {
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const inner = syncAnalysesWithLibraries([prev], materials, labour, customColumns, {
+          timestamp: prev.updatedAt,
+        });
+        return inner.changedAnalyses[0] || prev;
+      });
+    }
+  }, [materials, labour, customColumns]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fast real-time autosave: 0ms for discrete actions, 300ms debounce for continuous typing
   useEffect(() => {
     if (!draft || !isDirty) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    const delay = pendingImmediateRef.current ? 0 : 300;
+    pendingImmediateRef.current = false;
+    const snapDraft = draft;
+    const snapBase = baseRef.current;
     saveTimerRef.current = window.setTimeout(() => {
-      void saveAnalysis(draft, true)
-        .then(() => setIsDirty(false))
-        .catch(() => {
-          // Error already surfaced via toast and cloudError state
-        });
-    }, 650);
+      flushDraft(snapDraft, snapBase);
+    }, delay);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [draft, isDirty, saveAnalysis]);
+  }, [draft, isDirty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Flush unsaved edits when leaving the Builder, hiding the tab, or closing the browser
+  useEffect(() => {
+    const handleFlush = () => {
+      if (isDirtyRef.current && draftRef.current) {
+        flushDraft(draftRef.current, baseRef.current);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') handleFlush();
+    };
+    window.addEventListener('beforeunload', handleFlush);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      handleFlush();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const calc = useMemo(
     () => (draft ? calculateAnalysis(draft, customColumns) : null),
@@ -214,7 +325,12 @@ export const RateAnalysisBuilderView: React.FC = () => {
     [draft, materials, labour]
   );
 
-  const updateDraft = (updater: (prev: RateAnalysisRecord) => RateAnalysisRecord) => {
+  const updateDraft = (
+    updater: (prev: RateAnalysisRecord) => RateAnalysisRecord,
+    immediate = false
+  ) => {
+    if (immediate) pendingImmediateRef.current = true;
+    editVersionRef.current += 1;
     setDraft((prev) => {
       if (!prev) return prev;
       setIsDirty(true);
@@ -239,7 +355,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
       gstPercent: mat.gstPercent,
       customFields: { [wastageColId]: wastage },
     };
-    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }));
+    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }), true);
   };
 
   const addLabourRow = (lab: LabourRecord) => {
@@ -256,7 +372,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
       libraryRateAtLink: lab.baseRate,
       customFields: {},
     };
-    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }));
+    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }), true);
   };
 
   const addManualRow = (type: ResourceType) => {
@@ -270,7 +386,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
       rate: 0,
       customFields: {},
     };
-    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }));
+    updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }), true);
   };
 
   const updateRow = (rowId: string, patch: Partial<AnalysisRow>) => {
@@ -302,39 +418,54 @@ export const RateAnalysisBuilderView: React.FC = () => {
       const next = [...prev.rows];
       next.splice(idx + 1, 0, copy);
       return { ...prev, rows: next };
-    });
+    }, true);
   };
 
   const deleteRow = (rowId: string) => {
     updateDraft((prev) => ({
       ...prev,
       rows: prev.rows.filter((r) => r.id !== rowId),
-    }));
+    }), true);
   };
 
   const refreshStaleRow = (rowId: string, latestRate: number) => {
-    updateRow(rowId, { rate: latestRate, libraryRateAtLink: latestRate });
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.id === rowId ? { ...r, rate: latestRate, libraryRateAtLink: latestRate } : r
+        ),
+      }),
+      true
+    );
     pushToast('Updated row rate from library.');
   };
 
   const refreshAllStaleRows = () => {
     const staleMap = new Map(staleRows.map((s) => [s.rowId, s.latestLibraryRate]));
-    updateDraft((prev) => ({
-      ...prev,
-      rows: prev.rows.map((r) =>
-        staleMap.has(r.id)
-          ? { ...r, rate: staleMap.get(r.id)!, libraryRateAtLink: staleMap.get(r.id)! }
-          : r
-      ),
-    }));
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          staleMap.has(r.id)
+            ? { ...r, rate: staleMap.get(r.id)!, libraryRateAtLink: staleMap.get(r.id)! }
+            : r
+        ),
+      }),
+      true
+    );
     pushToast(`Refreshed ${staleRows.length} linked rate(s) from library.`);
   };
 
   const updateMarkup = (id: string, patch: Partial<MarkupRule>) => {
-    updateDraft((prev) => ({
-      ...prev,
-      markups: prev.markups.map((m) => (m.id === id ? { ...m, ...patch } : m)),
-    }));
+    const isDiscrete = 'enabled' in patch || 'basis' in patch || 'kind' in patch;
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        markups: prev.markups.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+      }),
+      isDiscrete
+    );
   };
 
   const moveMarkup = (index: number, direction: -1 | 1) => {
@@ -349,51 +480,62 @@ export const RateAnalysisBuilderView: React.FC = () => {
         ...prev,
         markups: sorted.map((m, i) => ({ ...m, order: i + 1 })),
       };
-    });
+    }, true);
   };
 
   const addMarkupRule = () => {
-    updateDraft((prev) => ({
-      ...prev,
-      markups: [
-        ...prev.markups,
-        {
-          id: generateUid('mk'),
-          label: 'Additional Charge',
-          kind: 'other',
-          enabled: true,
-          basis: 'pct_direct_cost',
-          value: 0,
-          order: prev.markups.length + 1,
-        },
-      ],
-    }));
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        markups: [
+          ...prev.markups,
+          {
+            id: generateUid('mk'),
+            label: 'Additional Charge',
+            kind: 'other',
+            enabled: true,
+            basis: 'pct_direct_cost',
+            value: 0,
+            order: prev.markups.length + 1,
+          },
+        ],
+      }),
+      true
+    );
   };
 
   const removeMarkupRule = (id: string) => {
-    updateDraft((prev) => ({
-      ...prev,
-      markups: prev.markups
-        .filter((m) => m.id !== id)
-        .map((m, i) => ({ ...m, order: i + 1 })),
-    }));
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        markups: prev.markups
+          .filter((m) => m.id !== id)
+          .map((m, i) => ({ ...m, order: i + 1 })),
+      }),
+      true
+    );
   };
 
   const handleRestoreSnapshot = (snap: AnalysisRevisionSnapshot) => {
-    updateDraft((prev) => ({
-      ...prev,
-      specification: snap.specification,
-      analysisQuantity: snap.analysisQuantity,
-      rows: JSON.parse(JSON.stringify(snap.rows)),
-      markups: JSON.parse(JSON.stringify(snap.markups)),
-    }));
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        specification: snap.specification,
+        analysisQuantity: snap.analysisQuantity,
+        rows: JSON.parse(JSON.stringify(snap.rows)),
+        markups: JSON.parse(JSON.stringify(snap.markups)),
+      }),
+      true
+    );
     pushToast(`Restored values from revision ${snap.revisionNumber} into working draft.`);
   };
 
   const handleManualSave = async () => {
     if (!draft) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    await saveAnalysis(draft, false);
+    const saved = await saveAnalysis(draft, false, baseRef.current);
+    baseRef.current = JSON.parse(JSON.stringify(saved));
+    setDraft(JSON.parse(JSON.stringify(saved)));
     setIsDirty(false);
   };
 

@@ -31,6 +31,9 @@ import {
   ensureDefaultTransportMarkup,
   getAnalysisWastageColId,
   getMaterialDefaultWastage,
+  syncAnalysesWithLabour,
+  syncAnalysesWithLibraries,
+  syncAnalysesWithMaterial,
 } from '../utils/calculations';
 import {
   generateNextCode,
@@ -282,7 +285,11 @@ interface AppContextValue {
 
   // Rate Analysis CRUD
   createBlankAnalysis: () => Promise<RateAnalysisRecord>;
-  saveAnalysis: (record: RateAnalysisRecord, silent?: boolean) => Promise<void>;
+  saveAnalysis: (
+    record: RateAnalysisRecord,
+    silent?: boolean,
+    baseSnapshot?: RateAnalysisRecord | null
+  ) => Promise<RateAnalysisRecord>;
   bulkImportAnalyses: (records: RateAnalysisRecord[]) => Promise<void>;
   saveAnalysisRevision: (id: string, note: string) => Promise<RateAnalysisRecord | null>;
   duplicateAnalysis: (id: string) => Promise<RateAnalysisRecord | null>;
@@ -673,6 +680,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setMaterials(items);
               if (items.length > 0) {
                 void storageRepository.saveMaterialsBulk(items).catch(() => {});
+                if (!first) {
+                  const synced = syncAnalysesWithLibraries(
+                    localRef.current.analyses,
+                    items,
+                    [],
+                    localRef.current.customColumns
+                  );
+                  if (synced.changedAnalyses.length > 0) {
+                    setAnalyses(synced.analyses);
+                    void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
+                  }
+                }
               }
             }
           },
@@ -684,6 +703,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setLabour(items);
               if (items.length > 0) {
                 void storageRepository.saveLabourBulk(items).catch(() => {});
+                if (!first) {
+                  const synced = syncAnalysesWithLibraries(
+                    localRef.current.analyses,
+                    [],
+                    items,
+                    localRef.current.customColumns
+                  );
+                  if (synced.changedAnalyses.length > 0) {
+                    setAnalyses(synced.analyses);
+                    void storageRepository.saveAnalysesBulk(synced.changedAnalyses).catch(() => {});
+                  }
+                }
               }
             }
           },
@@ -1016,18 +1047,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: timestamp,
       };
 
+      const prevAnalysesMap = new Map(localRef.current.analyses.map((a) => [a.id, a]));
+      const prevWastage = existing
+        ? getMaterialDefaultWastage(existing, localRef.current.customColumns)
+        : null;
+      const nextWastage = getMaterialDefaultWastage(record, localRef.current.customColumns);
+      const synced = syncAnalysesWithMaterial(
+        localRef.current.analyses,
+        record,
+        localRef.current.customColumns,
+        {
+          prevCode: existing?.materialCode,
+          syncWastage: prevWastage !== nextWastage,
+          timestamp,
+        }
+      );
+
       try {
         await storageRepository.saveMaterial(record);
-        const wsId = activeWsIdRef.current;
-        if (cloudUser && wsId) await firestoreRepository.saveMaterial(wsId, cloudUser.uid, record);
+        if (synced.changedAnalyses.length > 0) {
+          await storageRepository.saveAnalysesBulk(synced.changedAnalyses);
+        }
         setMaterials((prev) => [record, ...prev.filter((m) => m.id !== record.id)]);
+        if (synced.changedAnalyses.length > 0) {
+          setAnalyses(synced.analyses);
+        }
+
+        let finalRecord = record;
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          finalRecord = await firestoreRepository.saveMaterialMerged(
+            wsId,
+            cloudUser.uid,
+            existing || null,
+            record
+          );
+          if (finalRecord !== record) {
+            await storageRepository.saveMaterial(finalRecord);
+            setMaterials((prev) => [finalRecord, ...prev.filter((m) => m.id !== finalRecord.id)]);
+          }
+          if (synced.changedAnalyses.length > 0) {
+            const results = await Promise.allSettled(
+              synced.changedAnalyses.map((a) =>
+                firestoreRepository.saveAnalysisMerged(
+                  wsId,
+                  cloudUser.uid,
+                  prevAnalysesMap.get(a.id) || null,
+                  a
+                )
+              )
+            );
+            const mergedBack = results
+              .filter((r): r is PromiseFulfilledResult<RateAnalysisRecord> => r.status === 'fulfilled')
+              .map((r) => r.value);
+            if (mergedBack.length > 0) {
+              await storageRepository.saveAnalysesBulk(mergedBack);
+              const mergedMap = new Map(mergedBack.map((a) => [a.id, a]));
+              setAnalyses((prev) =>
+                prev
+                  .map((a) => mergedMap.get(a.id) || a)
+                  .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+              );
+            }
+          }
+        }
         markSaved();
+        const syncSuffix =
+          synced.changedAnalyses.length > 0
+            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            : '';
         pushToast(
           existing
-            ? `Updated material ${record.materialCode}`
-            : `Added material ${record.materialCode} to library`
+            ? `Updated material ${finalRecord.materialCode}${syncSuffix}`
+            : `Added material ${finalRecord.materialCode} to library${syncSuffix}`
         );
-        return record;
+        return finalRecord;
       } catch (err) {
         setSaveStatus('error');
         pushToast('Failed to save material.', 'error');
@@ -1040,14 +1134,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkImportMaterials = useCallback(
     async (records: MaterialRecord[]) => {
       setSaveStatus('saving');
+      const synced = syncAnalysesWithLibraries(
+        localRef.current.analyses,
+        records,
+        [],
+        localRef.current.customColumns,
+        { timestamp: nowIso() }
+      );
       try {
         await storageRepository.saveMaterialsBulk(records);
+        if (synced.changedAnalyses.length > 0) {
+          await storageRepository.saveAnalysesBulk(synced.changedAnalyses);
+        }
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
           await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
             materials: records,
             labour: [],
-            analyses: [],
+            analyses: synced.changedAnalyses,
             customColumns: [],
             settings,
           });
@@ -1057,8 +1161,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           records.forEach((r) => map.set(r.id, r));
           return Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         });
+        if (synced.changedAnalyses.length > 0) {
+          setAnalyses(synced.analyses);
+        }
         markSaved();
-        pushToast(`Imported ${records.length} material record(s).`);
+        const syncSuffix =
+          synced.changedAnalyses.length > 0
+            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            : '';
+        pushToast(`Imported ${records.length} material record(s)${syncSuffix}.`);
       } catch (err) {
         setSaveStatus('error');
         pushToast('Failed to import materials.', 'error');
@@ -1172,18 +1283,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: timestamp,
       };
 
+      const prevAnalysesMap = new Map(localRef.current.analyses.map((a) => [a.id, a]));
+      const synced = syncAnalysesWithLabour(localRef.current.analyses, record, {
+        prevCode: existing?.labourCode,
+        prevTrade: existing?.trade,
+        prevRateBasis: existing?.rateBasis,
+        timestamp,
+      });
+
       try {
         await storageRepository.saveLabour(record);
-        const wsId = activeWsIdRef.current;
-        if (cloudUser && wsId) await firestoreRepository.saveLabour(wsId, cloudUser.uid, record);
+        if (synced.changedAnalyses.length > 0) {
+          await storageRepository.saveAnalysesBulk(synced.changedAnalyses);
+        }
         setLabour((prev) => [record, ...prev.filter((l) => l.id !== record.id)]);
+        if (synced.changedAnalyses.length > 0) {
+          setAnalyses(synced.analyses);
+        }
+
+        let finalRecord = record;
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          finalRecord = await firestoreRepository.saveLabourMerged(
+            wsId,
+            cloudUser.uid,
+            existing || null,
+            record
+          );
+          if (finalRecord !== record) {
+            await storageRepository.saveLabour(finalRecord);
+            setLabour((prev) => [finalRecord, ...prev.filter((l) => l.id !== finalRecord.id)]);
+          }
+          if (synced.changedAnalyses.length > 0) {
+            const results = await Promise.allSettled(
+              synced.changedAnalyses.map((a) =>
+                firestoreRepository.saveAnalysisMerged(
+                  wsId,
+                  cloudUser.uid,
+                  prevAnalysesMap.get(a.id) || null,
+                  a
+                )
+              )
+            );
+            const mergedBack = results
+              .filter((r): r is PromiseFulfilledResult<RateAnalysisRecord> => r.status === 'fulfilled')
+              .map((r) => r.value);
+            if (mergedBack.length > 0) {
+              await storageRepository.saveAnalysesBulk(mergedBack);
+              const mergedMap = new Map(mergedBack.map((a) => [a.id, a]));
+              setAnalyses((prev) =>
+                prev
+                  .map((a) => mergedMap.get(a.id) || a)
+                  .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+              );
+            }
+          }
+        }
         markSaved();
+        const syncSuffix =
+          synced.changedAnalyses.length > 0
+            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            : '';
         pushToast(
           existing
-            ? `Updated labour ${record.labourCode}`
-            : `Added labour ${record.labourCode} to library`
+            ? `Updated labour ${finalRecord.labourCode}${syncSuffix}`
+            : `Added labour ${finalRecord.labourCode} to library${syncSuffix}`
         );
-        return record;
+        return finalRecord;
       } catch (err) {
         setSaveStatus('error');
         pushToast('Failed to save labour record.', 'error');
@@ -1196,14 +1362,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const bulkImportLabour = useCallback(
     async (records: LabourRecord[]) => {
       setSaveStatus('saving');
+      const synced = syncAnalysesWithLibraries(
+        localRef.current.analyses,
+        [],
+        records,
+        localRef.current.customColumns,
+        { timestamp: nowIso() }
+      );
       try {
         await storageRepository.saveLabourBulk(records);
+        if (synced.changedAnalyses.length > 0) {
+          await storageRepository.saveAnalysesBulk(synced.changedAnalyses);
+        }
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
           await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
             materials: [],
             labour: records,
-            analyses: [],
+            analyses: synced.changedAnalyses,
             customColumns: [],
             settings,
           });
@@ -1213,8 +1389,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           records.forEach((r) => map.set(r.id, r));
           return Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         });
+        if (synced.changedAnalyses.length > 0) {
+          setAnalyses(synced.analyses);
+        }
         markSaved();
-        pushToast(`Imported ${records.length} labour record(s).`);
+        const syncSuffix =
+          synced.changedAnalyses.length > 0
+            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            : '';
+        pushToast(`Imported ${records.length} labour record(s)${syncSuffix}.`);
       } catch (err) {
         setSaveStatus('error');
         pushToast('Failed to import labour records.', 'error');
@@ -1329,7 +1512,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [analyses, settings.defaultMarkups, settings.defaultPreparedBy, cloudUser, markSaved, pushToast]);
 
   const saveAnalysis = useCallback(
-    async (record: RateAnalysisRecord, silent = false) => {
+    async (
+      record: RateAnalysisRecord,
+      silent = false,
+      baseSnapshot?: RateAnalysisRecord | null
+    ): Promise<RateAnalysisRecord> => {
       setSaveStatus('saving');
       const updated: RateAnalysisRecord = { ...record, updatedAt: nowIso() };
       try {
@@ -1351,10 +1538,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const wsId = activeWsIdRef.current;
       if (cloudUser && wsId) {
         try {
-          await firestoreRepository.saveAnalysis(wsId, cloudUser.uid, updated);
+          const merged = await firestoreRepository.saveAnalysisMerged(
+            wsId,
+            cloudUser.uid,
+            baseSnapshot ?? null,
+            updated
+          );
+          await storageRepository.saveAnalysis(merged);
+          setAnalyses((prev) => {
+            const exists = prev.some((a) => a.id === merged.id);
+            if (!exists) return [merged, ...prev];
+            return prev
+              .map((a) => (a.id === merged.id ? merged : a))
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          });
           setCloudError(null);
           markSaved();
-          if (!silent) pushToast(`Saved ${updated.analysisCode}`);
+          if (!silent) pushToast(`Saved ${merged.analysisCode}`);
+          return merged;
         } catch (err) {
           const raw = err instanceof Error ? err.message : String(err);
           let shortReason = raw;
@@ -1370,10 +1571,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!silent) {
             pushToast(`Saved locally; cloud sync error: ${shortReason}`, 'warning');
           }
+          return updated;
         }
       } else {
         markSaved();
         if (!silent) pushToast(`Saved ${updated.analysisCode}`);
+        return updated;
       }
     },
     [cloudUser, markSaved, pushToast]
@@ -1446,13 +1649,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(target.revisions || []),
         ],
       };
+      let finalUpdated = updated;
       await storageRepository.saveAnalysis(updated);
       const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) await firestoreRepository.saveAnalysis(wsId, cloudUser.uid, updated);
-      setAnalyses((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (cloudUser && wsId) {
+        finalUpdated = await firestoreRepository.saveAnalysisMerged(
+          wsId,
+          cloudUser.uid,
+          target,
+          updated
+        );
+        await storageRepository.saveAnalysis(finalUpdated);
+      }
+      setAnalyses((prev) => prev.map((a) => (a.id === finalUpdated.id ? finalUpdated : a)));
       markSaved();
       pushToast(`Saved revision ${snapshotRev} and advanced working copy to ${nextRev}`);
-      return updated;
+      return finalUpdated;
     },
     [analyses, customColumns, settings.defaultPreparedBy, cloudUser, markSaved, pushToast]
   );
@@ -1625,12 +1837,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateSettings = useCallback(
     async (next: AppSettings) => {
       setSaveStatus('saving');
+      const prevSettings = localRef.current.settings;
       await storageRepository.saveSettings(next);
       const wsId = activeWsIdRef.current;
+      let finalSettings = next;
       if (cloudUser && wsId) {
-        await firestoreRepository.saveSettings(wsId, cloudUser.uid, wsMetaRef.current, next);
+        finalSettings = await firestoreRepository.saveSettings(
+          wsId,
+          cloudUser.uid,
+          wsMetaRef.current,
+          next,
+          prevSettings
+        );
+        if (finalSettings !== next) {
+          await storageRepository.saveSettings(finalSettings);
+        }
       }
-      setSettings(next);
+      setSettings(finalSettings);
       markSaved();
     },
     [cloudUser, markSaved]

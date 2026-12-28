@@ -9,6 +9,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -26,6 +27,12 @@ import {
 } from '../types';
 import { DEFAULT_SETTINGS } from './database';
 import { db, handleFirestoreError, OperationType } from '../firebase/client';
+import {
+  mergeLabourRecord,
+  mergeMaterialRecord,
+  mergeRateAnalysis,
+  mergeSettings,
+} from '../utils/mergeSync';
 
 function clip(value: unknown, max: number): string {
   return String(value ?? '').slice(0, max);
@@ -83,6 +90,18 @@ function stripUndefinedDeep<T>(value: T): T {
     return out as T;
   }
   return value;
+}
+
+function isUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('offline') ||
+    msg.includes('network')
+  );
 }
 
 export interface WorkspaceMeta {
@@ -155,6 +174,110 @@ function buildWorkspacePayload(
     hasImportedWorkingSheet: true,
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
+  };
+}
+
+function buildMutableSettingsPayload(settings: AppSettings) {
+  return {
+    companyName: clip(settings.companyName || 'FitOutRate', 160),
+    companyAddress: clip(settings.companyAddress || '', 300),
+    defaultPreparedBy: clip(settings.defaultPreparedBy || '', 120),
+    defaultReportTitle: clip(settings.defaultReportTitle || 'Interior Fit-Out Rate Analysis', 160),
+    currencyCode: clip(settings.currencyCode || 'INR', 10),
+    currencySymbol: clip(settings.currencySymbol || '₹', 10),
+    decimalPrecision: Math.min(6, Math.max(0, Math.round(settings.decimalPrecision || 2))),
+    includeSignatureBlock: Boolean(settings.includeSignatureBlock),
+    signatureLabels: (settings.signatureLabels || ['Prepared By', 'Checked By', 'Approved By'])
+      .slice(0, 5)
+      .map((s) => clip(s, 60)),
+    defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
+    lastBackupAt: clip(settings.lastBackupAt || '', 64),
+    hasImportedWorkingSheet: true,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function mapMaterialDoc(id: string, d: Record<string, unknown>): MaterialRecord {
+  return {
+    id,
+    materialCode: String(d.materialCode ?? ''),
+    name: String(d.name ?? ''),
+    specification: String(d.specification ?? ''),
+    category: String(d.category ?? 'General Fit-Out'),
+    unit: String(d.unit ?? 'Nos'),
+    baseRate: Number(d.baseRate) || 0,
+    gstPercent: Number(d.gstPercent) || 0,
+    supplier: String(d.supplier ?? ''),
+    brand: String(d.brand ?? ''),
+    remarks: String(d.remarks ?? ''),
+    customFields: (d.customFields as Record<string, string | number>) || {},
+    rateHistory: Array.isArray(d.rateHistory) ? (d.rateHistory as MaterialRecord['rateHistory']) : [],
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapLabourDoc(id: string, d: Record<string, unknown>): LabourRecord {
+  return {
+    id,
+    labourCode: String(d.labourCode ?? ''),
+    description: String(d.description ?? ''),
+    trade: String(d.trade ?? 'General Helper'),
+    unit: String(d.unit ?? 'Sft'),
+    baseRate: Number(d.baseRate) || 0,
+    productivity: Number(d.productivity) || 0,
+    rateBasis: (d.rateBasis as LabourRecord['rateBasis']) ?? 'Per Unit',
+    contractor: String(d.contractor ?? ''),
+    remarks: String(d.remarks ?? ''),
+    customFields: (d.customFields as Record<string, string | number>) || {},
+    rateHistory: Array.isArray(d.rateHistory) ? (d.rateHistory as LabourRecord['rateHistory']) : [],
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapAnalysisDoc(id: string, d: Record<string, unknown>): RateAnalysisRecord {
+  return {
+    id,
+    analysisCode: String(d.analysisCode ?? ''),
+    itemDescription: String(d.itemDescription ?? ''),
+    specification: String(d.specification ?? ''),
+    projectName: String(d.projectName ?? ''),
+    projectLocation: String(d.projectLocation ?? ''),
+    unit: String(d.unit ?? 'Sft'),
+    analysisQuantity: Number(d.analysisQuantity) || 1,
+    analysisDate: String(d.analysisDate ?? ''),
+    revisionNumber: String(d.revisionNumber ?? 'R0'),
+    preparedBy: String(d.preparedBy ?? ''),
+    status: (d.status as RateAnalysisRecord['status']) ?? 'Draft',
+    remarks: String(d.remarks ?? ''),
+    rows: Array.isArray(d.rows) ? (d.rows as RateAnalysisRecord['rows']) : [],
+    markups: Array.isArray(d.markups) ? (d.markups as RateAnalysisRecord['markups']) : [],
+    revisions: Array.isArray(d.revisions) ? (d.revisions as RateAnalysisRecord['revisions']) : [],
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapSettingsPartial(d: Record<string, unknown>): Partial<AppSettings> {
+  return {
+    companyName: (d.companyName as string) ?? DEFAULT_SETTINGS.companyName,
+    companyAddress: (d.companyAddress as string) ?? '',
+    defaultPreparedBy: (d.defaultPreparedBy as string) ?? DEFAULT_SETTINGS.defaultPreparedBy,
+    defaultReportTitle: (d.defaultReportTitle as string) ?? DEFAULT_SETTINGS.defaultReportTitle,
+    currencyCode: (d.currencyCode as string) ?? DEFAULT_SETTINGS.currencyCode,
+    currencySymbol: (d.currencySymbol as string) ?? DEFAULT_SETTINGS.currencySymbol,
+    decimalPrecision: typeof d.decimalPrecision === 'number' ? d.decimalPrecision : 2,
+    includeSignatureBlock:
+      typeof d.includeSignatureBlock === 'boolean' ? d.includeSignatureBlock : true,
+    signatureLabels:
+      Array.isArray(d.signatureLabels) && d.signatureLabels.length === 3
+        ? (d.signatureLabels as [string, string, string])
+        : DEFAULT_SETTINGS.signatureLabels,
+    defaultMarkups: Array.isArray(d.defaultMarkups)
+      ? (d.defaultMarkups as AppSettings['defaultMarkups'])
+      : DEFAULT_SETTINGS.defaultMarkups,
+    lastBackupAt: (d.lastBackupAt as string) || undefined,
   };
 }
 
@@ -391,7 +514,7 @@ export const firestoreRepository = {
         doc(db, 'workspaces', workspaceId),
         (snap) => {
           if (!snap.exists()) return;
-          const d = snap.data();
+          const d = snap.data({ serverTimestamps: 'estimate' });
           if (d.createdAt instanceof Timestamp) {
             docMetaCache.set(wsPath, { createdAt: d.createdAt, ownerId: d.ownerId });
           }
@@ -401,25 +524,7 @@ export const firestoreRepository = {
             memberIds: Array.isArray(d.memberIds) ? d.memberIds : [d.ownerId],
             invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],
           });
-          cb.onSettings({
-            companyName: d.companyName ?? DEFAULT_SETTINGS.companyName,
-            companyAddress: d.companyAddress ?? '',
-            defaultPreparedBy: d.defaultPreparedBy ?? DEFAULT_SETTINGS.defaultPreparedBy,
-            defaultReportTitle: d.defaultReportTitle ?? DEFAULT_SETTINGS.defaultReportTitle,
-            currencyCode: d.currencyCode ?? DEFAULT_SETTINGS.currencyCode,
-            currencySymbol: d.currencySymbol ?? DEFAULT_SETTINGS.currencySymbol,
-            decimalPrecision: typeof d.decimalPrecision === 'number' ? d.decimalPrecision : 2,
-            includeSignatureBlock:
-              typeof d.includeSignatureBlock === 'boolean' ? d.includeSignatureBlock : true,
-            signatureLabels:
-              Array.isArray(d.signatureLabels) && d.signatureLabels.length === 3
-                ? (d.signatureLabels as [string, string, string])
-                : DEFAULT_SETTINGS.signatureLabels,
-            defaultMarkups: Array.isArray(d.defaultMarkups)
-              ? d.defaultMarkups
-              : DEFAULT_SETTINGS.defaultMarkups,
-            lastBackupAt: d.lastBackupAt || undefined,
-          });
+          cb.onSettings(mapSettingsPartial(d));
         },
         (error) => {
           cb.onError(error.message);
@@ -435,30 +540,14 @@ export const firestoreRepository = {
         query(collection(db, matPath), limit(500)),
         (snap) => {
           const items: MaterialRecord[] = snap.docs.map((docSnap) => {
-            const d = docSnap.data();
+            const d = docSnap.data({ serverTimestamps: 'estimate' });
             if (d.createdAt instanceof Timestamp) {
               docMetaCache.set(`${matPath}/${docSnap.id}`, {
                 createdAt: d.createdAt,
                 ownerId: d.ownerId,
               });
             }
-            return {
-              id: docSnap.id,
-              materialCode: d.materialCode ?? '',
-              name: d.name ?? '',
-              specification: d.specification ?? '',
-              category: d.category ?? 'General Fit-Out',
-              unit: d.unit ?? 'Nos',
-              baseRate: Number(d.baseRate) || 0,
-              gstPercent: Number(d.gstPercent) || 0,
-              supplier: d.supplier ?? '',
-              brand: d.brand ?? '',
-              remarks: d.remarks ?? '',
-              customFields: d.customFields || {},
-              rateHistory: Array.isArray(d.rateHistory) ? d.rateHistory : [],
-              createdAt: tsToIso(d.createdAt),
-              updatedAt: tsToIso(d.updatedAt),
-            };
+            return mapMaterialDoc(docSnap.id, d);
           });
           items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           cb.onMaterials(items);
@@ -477,29 +566,14 @@ export const firestoreRepository = {
         query(collection(db, labPath), limit(500)),
         (snap) => {
           const items: LabourRecord[] = snap.docs.map((docSnap) => {
-            const d = docSnap.data();
+            const d = docSnap.data({ serverTimestamps: 'estimate' });
             if (d.createdAt instanceof Timestamp) {
               docMetaCache.set(`${labPath}/${docSnap.id}`, {
                 createdAt: d.createdAt,
                 ownerId: d.ownerId,
               });
             }
-            return {
-              id: docSnap.id,
-              labourCode: d.labourCode ?? '',
-              description: d.description ?? '',
-              trade: d.trade ?? 'General Helper',
-              unit: d.unit ?? 'Sft',
-              baseRate: Number(d.baseRate) || 0,
-              productivity: Number(d.productivity) || 0,
-              rateBasis: d.rateBasis ?? 'Per Unit',
-              contractor: d.contractor ?? '',
-              remarks: d.remarks ?? '',
-              customFields: d.customFields || {},
-              rateHistory: Array.isArray(d.rateHistory) ? d.rateHistory : [],
-              createdAt: tsToIso(d.createdAt),
-              updatedAt: tsToIso(d.updatedAt),
-            };
+            return mapLabourDoc(docSnap.id, d);
           });
           items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           cb.onLabour(items);
@@ -518,33 +592,14 @@ export const firestoreRepository = {
         query(collection(db, raPath), limit(500)),
         (snap) => {
           const items: RateAnalysisRecord[] = snap.docs.map((docSnap) => {
-            const d = docSnap.data();
+            const d = docSnap.data({ serverTimestamps: 'estimate' });
             if (d.createdAt instanceof Timestamp) {
               docMetaCache.set(`${raPath}/${docSnap.id}`, {
                 createdAt: d.createdAt,
                 ownerId: d.ownerId,
               });
             }
-            return {
-              id: docSnap.id,
-              analysisCode: d.analysisCode ?? '',
-              itemDescription: d.itemDescription ?? '',
-              specification: d.specification ?? '',
-              projectName: d.projectName ?? '',
-              projectLocation: d.projectLocation ?? '',
-              unit: d.unit ?? 'Sft',
-              analysisQuantity: Number(d.analysisQuantity) || 1,
-              analysisDate: d.analysisDate ?? '',
-              revisionNumber: d.revisionNumber ?? 'R0',
-              preparedBy: d.preparedBy ?? '',
-              status: d.status ?? 'Draft',
-              remarks: d.remarks ?? '',
-              rows: Array.isArray(d.rows) ? d.rows : [],
-              markups: Array.isArray(d.markups) ? d.markups : [],
-              revisions: Array.isArray(d.revisions) ? d.revisions : [],
-              createdAt: tsToIso(d.createdAt),
-              updatedAt: tsToIso(d.updatedAt),
-            };
+            return mapAnalysisDoc(docSnap.id, d);
           });
           items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           cb.onAnalyses(items);
@@ -563,7 +618,7 @@ export const firestoreRepository = {
         query(collection(db, ccPath), limit(100)),
         (snap) => {
           const items: CustomColumnDefinition[] = snap.docs.map((docSnap) => {
-            const d = docSnap.data();
+            const d = docSnap.data({ serverTimestamps: 'estimate' });
             if (d.createdAt instanceof Timestamp) {
               docMetaCache.set(`${ccPath}/${docSnap.id}`, {
                 createdAt: d.createdAt,
@@ -624,35 +679,94 @@ export const firestoreRepository = {
     workspaceId: string,
     actorUid: string,
     wsMeta: WorkspaceMeta | null,
-    settings: AppSettings
-  ): Promise<void> {
+    settings: AppSettings,
+    baseSettings?: AppSettings | null
+  ): Promise<AppSettings> {
     const path = `workspaces/${workspaceId}`;
     try {
       const ref = doc(db, 'workspaces', workspaceId);
-      const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, wsMeta?.ownerId || actorUid);
-      const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [ownerId];
-      const invitedEmails = wsMeta?.invitedEmails || [];
-      await setDoc(
-        ref,
-        buildWorkspacePayload(ownerId, memberIds, invitedEmails, settings, isCreate, createdAt)
-      );
+      try {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const ownerId = wsMeta?.ownerId || actorUid;
+            const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [ownerId];
+            const invitedEmails = wsMeta?.invitedEmails || [];
+            tx.set(ref, buildWorkspacePayload(ownerId, memberIds, invitedEmails, settings, true));
+            return settings;
+          }
+          const d = snap.data();
+          const remoteSettings: AppSettings = {
+            ...DEFAULT_SETTINGS,
+            ...mapSettingsPartial(d),
+            companyLogoDataUrl: settings.companyLogoDataUrl,
+            hasSeededSampleData: settings.hasSeededSampleData,
+          };
+          const merged = mergeSettings(baseSettings, settings, remoteSettings);
+          // Only write mutable settings keys so concurrent memberIds/invitedEmails edits are never overwritten
+          tx.update(ref, buildMutableSettingsPayload(merged));
+          return merged;
+        });
+      } catch (txErr) {
+        if (isUnavailableError(txErr)) {
+          await updateDoc(ref, buildMutableSettingsPayload(settings));
+          return settings;
+        }
+        throw txErr;
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   },
 
   async saveMaterial(workspaceId: string, actorUid: string, mat: MaterialRecord): Promise<void> {
+    await this.saveMaterialMerged(workspaceId, actorUid, null, mat);
+  },
+
+  async saveMaterialMerged(
+    workspaceId: string,
+    actorUid: string,
+    base: MaterialRecord | null | undefined,
+    mat: MaterialRecord
+  ): Promise<MaterialRecord> {
     const id = safeId(mat.id);
     const path = `workspaces/${workspaceId}/materials/${id}`;
     try {
-      const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      const payload = buildMaterialPayload(ownerId, mat, isCreate, createdAt);
-      if (isCreate) {
-        await setDoc(doc(db, path), payload);
-      } else {
-        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
-        void _o; void _i; void _c;
-        await updateDoc(doc(db, path), mutable);
+      const ref = doc(db, path);
+      try {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const payload = buildMaterialPayload(actorUid, mat, true);
+            tx.set(ref, payload);
+            return { ...mat, id };
+          }
+          const d = snap.data({ serverTimestamps: 'estimate' });
+          const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
+          const createdAt = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
+          if (createdAt) docMetaCache.set(path, { createdAt, ownerId });
+          const remote = mapMaterialDoc(id, d);
+          const merged = mergeMaterialRecord(base, mat, remote);
+          const payload = buildMaterialPayload(ownerId, merged, false, createdAt);
+          const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+          void _o; void _i; void _c;
+          tx.update(ref, mutable);
+          return merged;
+        });
+      } catch (txErr) {
+        if (isUnavailableError(txErr)) {
+          const cached = docMetaCache.get(path);
+          const payload = buildMaterialPayload(cached?.ownerId || actorUid, mat, !cached, cached?.createdAt);
+          if (!cached) {
+            await setDoc(ref, payload);
+          } else {
+            const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+            void _o; void _i; void _c;
+            await updateDoc(ref, mutable);
+          }
+          return { ...mat, id };
+        }
+        throw txErr;
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -692,17 +806,53 @@ export const firestoreRepository = {
   },
 
   async saveLabour(workspaceId: string, actorUid: string, lab: LabourRecord): Promise<void> {
+    await this.saveLabourMerged(workspaceId, actorUid, null, lab);
+  },
+
+  async saveLabourMerged(
+    workspaceId: string,
+    actorUid: string,
+    base: LabourRecord | null | undefined,
+    lab: LabourRecord
+  ): Promise<LabourRecord> {
     const id = safeId(lab.id);
     const path = `workspaces/${workspaceId}/labour/${id}`;
     try {
-      const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      const payload = buildLabourPayload(ownerId, lab, isCreate, createdAt);
-      if (isCreate) {
-        await setDoc(doc(db, path), payload);
-      } else {
-        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
-        void _o; void _i; void _c;
-        await updateDoc(doc(db, path), mutable);
+      const ref = doc(db, path);
+      try {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const payload = buildLabourPayload(actorUid, lab, true);
+            tx.set(ref, payload);
+            return { ...lab, id };
+          }
+          const d = snap.data({ serverTimestamps: 'estimate' });
+          const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
+          const createdAt = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
+          if (createdAt) docMetaCache.set(path, { createdAt, ownerId });
+          const remote = mapLabourDoc(id, d);
+          const merged = mergeLabourRecord(base, lab, remote);
+          const payload = buildLabourPayload(ownerId, merged, false, createdAt);
+          const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+          void _o; void _i; void _c;
+          tx.update(ref, mutable);
+          return merged;
+        });
+      } catch (txErr) {
+        if (isUnavailableError(txErr)) {
+          const cached = docMetaCache.get(path);
+          const payload = buildLabourPayload(cached?.ownerId || actorUid, lab, !cached, cached?.createdAt);
+          if (!cached) {
+            await setDoc(ref, payload);
+          } else {
+            const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+            void _o; void _i; void _c;
+            await updateDoc(ref, mutable);
+          }
+          return { ...lab, id };
+        }
+        throw txErr;
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
@@ -746,17 +896,53 @@ export const firestoreRepository = {
     actorUid: string,
     ra: RateAnalysisRecord
   ): Promise<void> {
+    await this.saveAnalysisMerged(workspaceId, actorUid, null, ra);
+  },
+
+  async saveAnalysisMerged(
+    workspaceId: string,
+    actorUid: string,
+    base: RateAnalysisRecord | null | undefined,
+    ra: RateAnalysisRecord
+  ): Promise<RateAnalysisRecord> {
     const id = safeId(ra.id);
     const path = `workspaces/${workspaceId}/analyses/${id}`;
     try {
-      const { isCreate, createdAt, ownerId } = await resolveDocMeta(path, actorUid);
-      const payload = buildAnalysisPayload(ownerId, ra, isCreate, createdAt);
-      if (isCreate) {
-        await setDoc(doc(db, path), payload);
-      } else {
-        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
-        void _o; void _i; void _c;
-        await updateDoc(doc(db, path), mutable);
+      const ref = doc(db, path);
+      try {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const payload = buildAnalysisPayload(actorUid, ra, true);
+            tx.set(ref, payload);
+            return { ...ra, id };
+          }
+          const d = snap.data({ serverTimestamps: 'estimate' });
+          const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
+          const createdAt = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
+          if (createdAt) docMetaCache.set(path, { createdAt, ownerId });
+          const remote = mapAnalysisDoc(id, d);
+          const merged = mergeRateAnalysis(base, ra, remote);
+          const payload = buildAnalysisPayload(ownerId, merged, false, createdAt);
+          const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+          void _o; void _i; void _c;
+          tx.update(ref, mutable);
+          return merged;
+        });
+      } catch (txErr) {
+        if (isUnavailableError(txErr)) {
+          const cached = docMetaCache.get(path);
+          const payload = buildAnalysisPayload(cached?.ownerId || actorUid, ra, !cached, cached?.createdAt);
+          if (!cached) {
+            await setDoc(ref, payload);
+          } else {
+            const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+            void _o; void _i; void _c;
+            await updateDoc(ref, mutable);
+          }
+          return { ...ra, id };
+        }
+        throw txErr;
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);

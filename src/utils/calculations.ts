@@ -410,6 +410,284 @@ export function findStaleRows(
   return stale;
 }
 
+export interface LibrarySyncResult {
+  analyses: RateAnalysisRecord[];
+  changedAnalyses: RateAnalysisRecord[];
+  updatedRowCount: number;
+}
+
+function applyMaterialToRow(
+  row: AnalysisRow,
+  mat: MaterialRecord,
+  customColumns: CustomColumnDefinition[],
+  options?: { prevCode?: string; syncWastage?: boolean }
+): { row: AnalysisRow; changed: boolean } {
+  if (row.resourceType !== 'material') return { row, changed: false };
+  const rowCode = (row.linkedLibraryCode || '').trim().toLowerCase();
+  const matCode = mat.materialCode.trim().toLowerCase();
+  const prevCode = (options?.prevCode || '').trim().toLowerCase();
+
+  const matches =
+    (row.linkedLibraryId && row.linkedLibraryId === mat.id) ||
+    (rowCode && (rowCode === matCode || (prevCode && rowCode === prevCode)));
+
+  if (!matches) return { row, changed: false };
+
+  const wastageColId = getAnalysisWastageColId(customColumns);
+  const matWastage = getMaterialDefaultWastage(mat, customColumns);
+  const currentRowWastage = row.customFields?.[wastageColId];
+
+  let changed = false;
+  const nextRow: AnalysisRow = { ...row };
+
+  if (nextRow.linkedLibraryId !== mat.id) {
+    nextRow.linkedLibraryId = mat.id;
+    changed = true;
+  }
+  if (nextRow.linkedLibraryCode !== mat.materialCode) {
+    nextRow.linkedLibraryCode = mat.materialCode;
+    changed = true;
+  }
+  if (nextRow.description !== mat.name) {
+    nextRow.description = mat.name;
+    changed = true;
+  }
+  if (nextRow.specification !== mat.specification) {
+    nextRow.specification = mat.specification;
+    changed = true;
+  }
+  if (nextRow.unit !== mat.unit) {
+    nextRow.unit = mat.unit;
+    changed = true;
+  }
+  if (Math.abs(nextRow.rate - mat.baseRate) > 0.0001) {
+    nextRow.rate = mat.baseRate;
+    changed = true;
+  }
+  if (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - mat.baseRate) > 0.0001) {
+    nextRow.libraryRateAtLink = mat.baseRate;
+    changed = true;
+  }
+  if ((nextRow.gstPercent ?? 0) !== mat.gstPercent) {
+    nextRow.gstPercent = mat.gstPercent;
+    changed = true;
+  }
+
+  const shouldSyncWastage =
+    matWastage !== null &&
+    (options?.syncWastage || currentRowWastage === undefined || currentRowWastage === '');
+  if (shouldSyncWastage && Number(currentRowWastage) !== matWastage) {
+    nextRow.customFields = { ...(row.customFields || {}), [wastageColId]: matWastage };
+    changed = true;
+  }
+
+  return { row: changed ? nextRow : row, changed };
+}
+
+function applyLabourToRow(
+  row: AnalysisRow,
+  lab: LabourRecord,
+  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string }
+): { row: AnalysisRow; changed: boolean } {
+  if (row.resourceType !== 'labour') return { row, changed: false };
+  const rowCode = (row.linkedLibraryCode || '').trim().toLowerCase();
+  const labCode = lab.labourCode.trim().toLowerCase();
+  const prevCode = (options?.prevCode || '').trim().toLowerCase();
+
+  const matches =
+    (row.linkedLibraryId && row.linkedLibraryId === lab.id) ||
+    (rowCode && (rowCode === labCode || (prevCode && rowCode === prevCode)));
+
+  if (!matches) return { row, changed: false };
+
+  let changed = false;
+  const nextRow: AnalysisRow = { ...row };
+
+  if (nextRow.linkedLibraryId !== lab.id) {
+    nextRow.linkedLibraryId = lab.id;
+    changed = true;
+  }
+  if (nextRow.linkedLibraryCode !== lab.labourCode) {
+    nextRow.linkedLibraryCode = lab.labourCode;
+    changed = true;
+  }
+  if (nextRow.description !== lab.description) {
+    nextRow.description = lab.description;
+    changed = true;
+  }
+  const autoSpec = `${lab.trade} (${lab.rateBasis})`;
+  const prevAutoSpec =
+    options?.prevTrade && options?.prevRateBasis
+      ? `${options.prevTrade} (${options.prevRateBasis})`
+      : '';
+  const shouldUpdateSpec =
+    !row.specification ||
+    (prevAutoSpec && row.specification === prevAutoSpec) ||
+    (options?.prevTrade !== undefined && options.prevTrade !== lab.trade) ||
+    (options?.prevRateBasis !== undefined && options.prevRateBasis !== lab.rateBasis);
+  if (shouldUpdateSpec && nextRow.specification !== autoSpec) {
+    nextRow.specification = autoSpec;
+    changed = true;
+  }
+  if (nextRow.unit !== lab.unit) {
+    nextRow.unit = lab.unit;
+    changed = true;
+  }
+  if (Math.abs(nextRow.rate - lab.baseRate) > 0.0001) {
+    nextRow.rate = lab.baseRate;
+    changed = true;
+  }
+  if (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - lab.baseRate) > 0.0001) {
+    nextRow.libraryRateAtLink = lab.baseRate;
+    changed = true;
+  }
+
+  return { row: changed ? nextRow : row, changed };
+}
+
+/**
+ * Propagates edits to a single Material Library record to all linked Rate Analyses.
+ */
+export function syncAnalysesWithMaterial(
+  analyses: RateAnalysisRecord[],
+  mat: MaterialRecord,
+  customColumns: CustomColumnDefinition[] = [],
+  options?: { prevCode?: string; syncWastage?: boolean; timestamp?: string }
+): LibrarySyncResult {
+  const changedAnalyses: RateAnalysisRecord[] = [];
+  let updatedRowCount = 0;
+
+  const nextAnalyses = analyses.map((analysis) => {
+    let analysisChanged = false;
+    const nextRows = (analysis.rows || []).map((row) => {
+      const res = applyMaterialToRow(row, mat, customColumns, options);
+      if (res.changed) {
+        analysisChanged = true;
+        updatedRowCount++;
+      }
+      return res.row;
+    });
+    if (!analysisChanged) return analysis;
+    const updated: RateAnalysisRecord = {
+      ...analysis,
+      rows: nextRows,
+      updatedAt: options?.timestamp || new Date().toISOString(),
+    };
+    changedAnalyses.push(updated);
+    return updated;
+  });
+
+  return { analyses: nextAnalyses, changedAnalyses, updatedRowCount };
+}
+
+/**
+ * Propagates edits to a single Labour Library record to all linked Rate Analyses.
+ */
+export function syncAnalysesWithLabour(
+  analyses: RateAnalysisRecord[],
+  lab: LabourRecord,
+  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string; timestamp?: string }
+): LibrarySyncResult {
+  const changedAnalyses: RateAnalysisRecord[] = [];
+  let updatedRowCount = 0;
+
+  const nextAnalyses = analyses.map((analysis) => {
+    let analysisChanged = false;
+    const nextRows = (analysis.rows || []).map((row) => {
+      const res = applyLabourToRow(row, lab, options);
+      if (res.changed) {
+        analysisChanged = true;
+        updatedRowCount++;
+      }
+      return res.row;
+    });
+    if (!analysisChanged) return analysis;
+    const updated: RateAnalysisRecord = {
+      ...analysis,
+      rows: nextRows,
+      updatedAt: options?.timestamp || new Date().toISOString(),
+    };
+    changedAnalyses.push(updated);
+    return updated;
+  });
+
+  return { analyses: nextAnalyses, changedAnalyses, updatedRowCount };
+}
+
+/**
+ * Synchronizes all linked Material and Labour rows across Rate Analyses against the latest libraries.
+ */
+export function syncAnalysesWithLibraries(
+  analyses: RateAnalysisRecord[],
+  materials: MaterialRecord[],
+  labour: LabourRecord[],
+  customColumns: CustomColumnDefinition[] = [],
+  options?: { syncWastage?: boolean; timestamp?: string }
+): LibrarySyncResult {
+  const matById = new Map(materials.map((m) => [m.id, m]));
+  const matByCode = new Map(
+    materials
+      .filter((m) => m.materialCode.trim())
+      .map((m) => [m.materialCode.trim().toLowerCase(), m])
+  );
+  const labById = new Map(labour.map((l) => [l.id, l]));
+  const labByCode = new Map(
+    labour
+      .filter((l) => l.labourCode.trim())
+      .map((l) => [l.labourCode.trim().toLowerCase(), l])
+  );
+
+  const changedAnalyses: RateAnalysisRecord[] = [];
+  let updatedRowCount = 0;
+
+  const nextAnalyses = analyses.map((analysis) => {
+    let analysisChanged = false;
+    const nextRows = (analysis.rows || []).map((row) => {
+      if (row.resourceType === 'material') {
+        const mat =
+          (row.linkedLibraryId ? matById.get(row.linkedLibraryId) : undefined) ||
+          (row.linkedLibraryCode
+            ? matByCode.get(row.linkedLibraryCode.trim().toLowerCase())
+            : undefined);
+        if (!mat) return row;
+        const res = applyMaterialToRow(row, mat, customColumns, {
+          syncWastage: options?.syncWastage,
+        });
+        if (res.changed) {
+          analysisChanged = true;
+          updatedRowCount++;
+        }
+        return res.row;
+      }
+      if (row.resourceType === 'labour') {
+        const lab =
+          (row.linkedLibraryId ? labById.get(row.linkedLibraryId) : undefined) ||
+          (row.linkedLibraryCode
+            ? labByCode.get(row.linkedLibraryCode.trim().toLowerCase())
+            : undefined);
+        if (!lab) return row;
+        const res = applyLabourToRow(row, lab);
+        if (res.changed) {
+          analysisChanged = true;
+          updatedRowCount++;
+        }
+        return res.row;
+      }
+      return row;
+    });
+    if (!analysisChanged) return analysis;
+    const updated: RateAnalysisRecord = {
+      ...analysis,
+      rows: nextRows,
+      updatedAt: options?.timestamp || new Date().toISOString(),
+    };
+    changedAnalyses.push(updated);
+    return updated;
+  });
+
+  return { analyses: nextAnalyses, changedAnalyses, updatedRowCount };
+}
+
 export function getBasisLabel(basis: MarkupRule['basis']): string {
   switch (basis) {
     case 'fixed':
