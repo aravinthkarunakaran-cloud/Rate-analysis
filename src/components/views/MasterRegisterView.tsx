@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   Eye,
   FilePlus2,
   Pencil,
+  RefreshCw,
   ScanSearch,
   Search,
   Trash2,
@@ -26,6 +28,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Modal } from '../ui/Modal';
 import { DuplicateRecordsModal } from '../ui/DuplicateRecordsModal';
 import { BulkAnalysisImportModal } from '../ui/BulkAnalysisImportModal';
+import { OutdatedAnalysisEntry, RateUpdatesModal } from '../ui/RateUpdatesModal';
 
 type SortKey = 'analysisCode' | 'itemDescription' | 'projectName' | 'finalRate' | 'updatedAt';
 
@@ -43,6 +46,7 @@ export const MasterRegisterView: React.FC = () => {
     duplicateAnalysis,
     deleteAnalysis,
     deleteAnalysesBulk,
+    syncAnalysesWithLatestRates,
     pushToast,
   } = useApp();
 
@@ -50,6 +54,7 @@ export const MasterRegisterView: React.FC = () => {
   const [projectFilter, setProjectFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [unitFilter, setUnitFilter] = useState('All');
+  const [staleOnly, setStaleOnly] = useState(false);
   const [minRate, setMinRate] = useState('');
   const [maxRate, setMaxRate] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('updatedAt');
@@ -62,6 +67,7 @@ export const MasterRegisterView: React.FC = () => {
   const [showBulkDelete, setShowBulkDelete] = useState(false);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
+  const [rateUpdateEntries, setRateUpdateEntries] = useState<OutdatedAnalysisEntry[] | null>(null);
 
   const duplicateGroups = useMemo(
     () =>
@@ -77,13 +83,30 @@ export const MasterRegisterView: React.FC = () => {
   );
 
   const enriched = useMemo(() => {
-    return analyses.map((a) => ({
-      record: a,
-      calc: calculateAnalysis(a, customColumns),
-      staleCount: findStaleRows(a, materials, labour).length,
-      isIncomplete: !a.itemDescription.trim() || a.rows.length === 0,
-    }));
+    return analyses.map((a) => {
+      const staleRows = findStaleRows(a, materials, labour);
+      return {
+        record: a,
+        calc: calculateAnalysis(a, customColumns),
+        staleRows,
+        staleCount: staleRows.length,
+        isIncomplete: !a.itemDescription.trim() || a.rows.length === 0,
+      };
+    });
   }, [analyses, customColumns, materials, labour]);
+
+  const outdatedEntries = useMemo<OutdatedAnalysisEntry[]>(
+    () =>
+      enriched
+        .filter((e) => e.staleCount > 0)
+        .map((e) => ({ analysis: e.record, staleRows: e.staleRows })),
+    [enriched]
+  );
+
+  const totalStaleRows = useMemo(
+    () => outdatedEntries.reduce((sum, e) => sum + e.staleRows.length, 0),
+    [outdatedEntries]
+  );
 
   const projects = useMemo(
     () =>
@@ -100,7 +123,8 @@ export const MasterRegisterView: React.FC = () => {
     const min = minRate !== '' ? parseFloat(minRate) : null;
     const max = maxRate !== '' ? parseFloat(maxRate) : null;
 
-    const list = enriched.filter(({ record: a, calc }) => {
+    const list = enriched.filter(({ record: a, calc, staleCount }) => {
+      if (staleOnly && staleCount === 0) return false;
       if (projectFilter !== 'All' && a.projectName !== projectFilter) return false;
       if (statusFilter !== 'All' && a.status !== statusFilter) return false;
       if (unitFilter !== 'All' && a.unit !== unitFilter) return false;
@@ -123,7 +147,7 @@ export const MasterRegisterView: React.FC = () => {
     });
 
     return list;
-  }, [enriched, query, projectFilter, statusFilter, unitFilter, minRate, maxRate, sortKey, sortDir]);
+  }, [enriched, staleOnly, query, projectFilter, statusFilter, unitFilter, minRate, maxRate, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -151,6 +175,10 @@ export const MasterRegisterView: React.FC = () => {
     [analyses, selectedIds]
   );
   const selectedCount = selectedRecords.length;
+  const selectedOutdatedEntries = useMemo(
+    () => outdatedEntries.filter((e) => selectedIds.has(e.analysis.id)),
+    [outdatedEntries, selectedIds]
+  );
 
   const allOnPageSelected =
     pageItems.length > 0 && pageItems.every((i) => selectedIds.has(i.record.id));
@@ -220,6 +248,45 @@ export const MasterRegisterView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Changed Library Rates Alert Banner */}
+      {outdatedEntries.length > 0 && (
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 lg:flex-row lg:items-center">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <span className="font-semibold">
+                {outdatedEntries.length} rate analysis{outdatedEntries.length === 1 ? '' : 'es'} ({totalStaleRows} resource row{totalStaleRows === 1 ? '' : 's'}) have outdated material or labour prices.
+              </span>{' '}
+              Review old vs new library rates and update individual analyses or all rate analyses at once.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setStaleOnly((prev) => !prev);
+                setPage(1);
+              }}
+              className={`rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                staleOnly
+                  ? 'border-amber-700 bg-amber-700 text-white'
+                  : 'border-amber-400 bg-white text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              {staleOnly ? 'Show All Analyses' : `Filter Outdated (${outdatedEntries.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRateUpdateEntries(outdatedEntries)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Update All Prices ({outdatedEntries.length})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
@@ -301,6 +368,25 @@ export const MasterRegisterView: React.FC = () => {
         </div>
       </div>
 
+      {(staleOnly || outdatedEntries.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-slate-700">
+            <input
+              type="checkbox"
+              checked={staleOnly}
+              onChange={(e) => {
+                setStaleOnly(e.target.checked);
+                setPage(1);
+              }}
+              className="accent-amber-700"
+            />
+            <span>
+              Show only analyses with changed library rates ({outdatedEntries.length})
+            </span>
+          </label>
+        </div>
+      )}
+
       {/* Bulk selection bar */}
       {selectedCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs">
@@ -330,6 +416,16 @@ export const MasterRegisterView: React.FC = () => {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {selectedOutdatedEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setRateUpdateEntries(selectedOutdatedEntries)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 whitespace-nowrap"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Update Prices ({selectedOutdatedEntries.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleExport('xlsx')}
@@ -415,10 +511,16 @@ export const MasterRegisterView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pageItems.map(({ record: a, calc, staleCount, isIncomplete }) => (
+                {pageItems.map(({ record: a, calc, staleRows, staleCount, isIncomplete }) => (
                   <tr
                     key={a.id}
-                    className={selectedIds.has(a.id) ? 'bg-teal-50/40 hover:bg-teal-50/60' : 'hover:bg-slate-50'}
+                    className={
+                      selectedIds.has(a.id)
+                        ? 'bg-teal-50/40 hover:bg-teal-50/60'
+                        : staleCount > 0
+                          ? 'bg-amber-50/35 hover:bg-amber-50/60'
+                          : 'hover:bg-slate-50'
+                    }
                   >
                     <td className="px-3 py-2.5 text-center">
                       <input
@@ -440,13 +542,22 @@ export const MasterRegisterView: React.FC = () => {
                       >
                         {a.itemDescription || 'Untitled Rate Analysis'}
                       </button>
-                      <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
-                        {a.specification || 'No specification entered'}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="line-clamp-1">{a.specification || 'No specification entered'}</span>
                         {isIncomplete && (
-                          <span className="text-amber-700"> · Incomplete</span>
+                          <span className="text-amber-700">· Incomplete</span>
                         )}
                         {staleCount > 0 && (
-                          <span className="text-amber-700"> · {staleCount} rate update(s)</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRateUpdateEntries([{ analysis: a, staleRows }])
+                            }
+                            className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 hover:bg-amber-200 whitespace-nowrap"
+                          >
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            {staleCount} rate update{staleCount === 1 ? '' : 's'}
+                          </button>
                         )}
                       </div>
                     </td>
@@ -466,6 +577,18 @@ export const MasterRegisterView: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-0.5">
+                        {staleCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRateUpdateEntries([{ analysis: a, staleRows }])
+                            }
+                            title="Update prices from library"
+                            className="rounded p-1.5 text-amber-700 hover:bg-amber-100"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setPreviewTarget(a)}
@@ -547,6 +670,8 @@ export const MasterRegisterView: React.FC = () => {
       {/* Read-only Preview Modal */}
       {previewTarget && (() => {
         const calc = calculateAnalysis(previewTarget, customColumns);
+        const previewStale = findStaleRows(previewTarget, materials, labour);
+        const previewStaleMap = new Map(previewStale.map((s) => [s.rowId, s]));
         return (
           <Modal
             open={true}
@@ -563,6 +688,20 @@ export const MasterRegisterView: React.FC = () => {
                 >
                   Close
                 </button>
+                {previewStale.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const entry = { analysis: previewTarget, staleRows: previewStale };
+                      setPreviewTarget(null);
+                      setRateUpdateEntries([entry]);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-4 py-2 text-xs font-medium text-white hover:bg-amber-800"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Update Prices ({previewStale.length})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -592,20 +731,28 @@ export const MasterRegisterView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {calc.calculatedRows.map((cr, i) => (
-                      <tr key={cr.row.id}>
-                        <td className="px-3 py-2 font-mono text-slate-500">{i + 1}</td>
-                        <td className="px-3 py-2 capitalize text-slate-600">{cr.row.resourceType}</td>
-                        <td className="px-3 py-2 text-slate-900">{cr.row.description}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">{cr.effectiveQuantity}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">
-                          {formatCurrency(cr.row.rate, settings)}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">
-                          {formatCurrency(cr.rowTotal, settings)}
-                        </td>
-                      </tr>
-                    ))}
+                    {calc.calculatedRows.map((cr, i) => {
+                      const sr = previewStaleMap.get(cr.row.id);
+                      return (
+                        <tr key={cr.row.id} className={sr ? 'bg-amber-50/40' : ''}>
+                          <td className="px-3 py-2 font-mono text-slate-500">{i + 1}</td>
+                          <td className="px-3 py-2 capitalize text-slate-600">{cr.row.resourceType}</td>
+                          <td className="px-3 py-2 text-slate-900">{cr.row.description}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{cr.effectiveQuantity}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">
+                            <div>{formatCurrency(cr.row.rate, settings)}</div>
+                            {sr && (
+                              <div className="text-[10px] font-medium text-amber-800">
+                                Lib: {formatCurrency(sr.latestLibraryRate, settings)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">
+                            {formatCurrency(cr.rowTotal, settings)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -636,6 +783,15 @@ export const MasterRegisterView: React.FC = () => {
       <BulkAnalysisImportModal
         open={showBulkImport}
         onClose={() => setShowBulkImport(false)}
+      />
+
+      <RateUpdatesModal
+        open={rateUpdateEntries !== null}
+        onClose={() => setRateUpdateEntries(null)}
+        entries={rateUpdateEntries || []}
+        onConfirmUpdate={async (ids) => {
+          await syncAnalysesWithLatestRates(ids);
+        }}
       />
 
       <ConfirmDialog

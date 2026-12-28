@@ -4,11 +4,16 @@ import {
   AppSettings,
   BackupPayload,
   BomLineItem,
+  CommercialProject,
   CustomColumnDefinition,
   CustomColumnScope,
   LabourRecord,
   MaterialRecord,
   NavRoute,
+  OtherProjectCost,
+  PaymentRecord,
+  PaymentRequestRecord,
+  PurchaseOrder,
   QuoteRecord,
   QuoteStatus,
   RateAnalysisRecord,
@@ -51,6 +56,12 @@ import {
   getQuoteRevisionHistory,
   suggestNextBoqVersion,
 } from '../utils/quoteCalculations';
+import {
+  calculatePoValues,
+  computePaymentRequestTotals,
+  detectStalePaymentRequest,
+  generateSequentialCode,
+} from '../utils/commercialCalculations';
 
 export type SaveStatus = 'saved' | 'saving' | 'error';
 
@@ -243,6 +254,8 @@ interface AppContextValue {
   setActiveAnalysisId: (id: string | null) => void;
   activeQuoteId: string | null;
   setActiveQuoteId: (id: string | null) => void;
+  activeProjectId: string | null;
+  setActiveProjectId: (id: string | null) => void;
 
   // Cloud Sync (Firebase Firestore + Auth)
   cloudUser: User | null;
@@ -265,6 +278,11 @@ interface AppContextValue {
   labour: LabourRecord[];
   analyses: RateAnalysisRecord[];
   quotes: QuoteRecord[];
+  commercialProjects: CommercialProject[];
+  purchaseOrders: PurchaseOrder[];
+  payments: PaymentRecord[];
+  otherCosts: OtherProjectCost[];
+  paymentRequests: PaymentRequestRecord[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
   toasts: ToastMessage[];
@@ -307,6 +325,9 @@ interface AppContextValue {
   duplicateAnalysis: (id: string) => Promise<RateAnalysisRecord | null>;
   deleteAnalysis: (id: string) => Promise<void>;
   deleteAnalysesBulk: (ids: string[]) => Promise<void>;
+  syncAnalysesWithLatestRates: (
+    targetIds?: string[]
+  ) => Promise<{ updatedAnalysesCount: number; updatedRowsCount: number }>;
 
   // Quote Tracking CRUD
   saveQuote: (
@@ -320,6 +341,30 @@ interface AppContextValue {
   deleteQuote: (id: string) => Promise<void>;
   deleteQuotesBulk: (ids: string[]) => Promise<void>;
   bulkImportQuotes: (records: QuoteRecord[]) => Promise<void>;
+
+  // Project Commercial Tracker CRUD
+  saveCommercialProject: (record: CommercialProject, silent?: boolean) => Promise<CommercialProject>;
+  deleteCommercialProject: (id: string) => Promise<void>;
+  bulkImportCommercialProjects: (records: CommercialProject[]) => Promise<void>;
+
+  savePurchaseOrder: (record: PurchaseOrder, silent?: boolean) => Promise<PurchaseOrder>;
+  duplicatePurchaseOrder: (id: string) => Promise<PurchaseOrder | null>;
+  deletePurchaseOrder: (id: string) => Promise<void>;
+  bulkImportPurchaseOrders: (records: PurchaseOrder[]) => Promise<void>;
+
+  savePayment: (record: PaymentRecord, silent?: boolean) => Promise<PaymentRecord>;
+  reversePayment: (id: string, reason?: string) => Promise<PaymentRecord | null>;
+  deletePayment: (id: string) => Promise<void>;
+  bulkImportPayments: (records: PaymentRecord[]) => Promise<void>;
+
+  saveOtherCost: (record: OtherProjectCost, silent?: boolean) => Promise<OtherProjectCost>;
+  deleteOtherCost: (id: string) => Promise<void>;
+  bulkImportOtherCosts: (records: OtherProjectCost[]) => Promise<void>;
+
+  savePaymentRequest: (record: PaymentRequestRecord, silent?: boolean) => Promise<PaymentRequestRecord>;
+  duplicatePaymentRequest: (id: string) => Promise<PaymentRequestRecord | null>;
+  refreshPaymentRequestBalances: (id: string) => Promise<PaymentRequestRecord | null>;
+  deletePaymentRequest: (id: string) => Promise<void>;
 
   // Custom Columns
   saveCustomColumn: (col: CustomColumnDefinition) => Promise<void>;
@@ -349,6 +394,14 @@ const VALID_ROUTES: NavRoute[] = [
   'carpentry',
   'materials',
   'labour',
+  'comm_dashboard',
+  'comm_projects',
+  'comm_pos',
+  'comm_payments',
+  'comm_costs',
+  'comm_outstanding',
+  'comm_payment_requests',
+  'comm_reports',
   'settings',
 ];
 
@@ -387,11 +440,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeQuoteId, setActiveQuoteId] = useState<string | null>(
     initialHash.route === 'quotes' ? initialHash.targetId : null
   );
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(
+    initialHash.route === 'comm_projects' ? initialHash.targetId : null
+  );
 
   const [materials, setMaterials] = useState<MaterialRecord[]>([]);
   const [labour, setLabour] = useState<LabourRecord[]>([]);
   const [analyses, setAnalyses] = useState<RateAnalysisRecord[]>([]);
   const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
+  const [commercialProjects, setCommercialProjects] = useState<CommercialProject[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [otherCosts, setOtherCosts] = useState<OtherProjectCost[]>([]);
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequestRecord[]>([]);
   const [customColumns, setCustomColumns] = useState<CustomColumnDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -400,8 +461,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   pendingBomRef.current = pendingBomItems;
 
   // Mirror of latest local state for safe cloud initialization uploads
-  const localRef = useRef({ materials, labour, analyses, quotes, customColumns, settings });
-  localRef.current = { materials, labour, analyses, quotes, customColumns, settings };
+  const localRef = useRef({
+    materials,
+    labour,
+    analyses,
+    quotes,
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
+    customColumns,
+    settings,
+  });
+  localRef.current = {
+    materials,
+    labour,
+    analyses,
+    quotes,
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
+    customColumns,
+    settings,
+  };
 
   const syncMode: 'local' | 'cloud' = cloudUser ? 'cloud' : 'local';
   const activeWorkspaceId = workspaceMeta?.workspaceId ?? null;
@@ -429,6 +514,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (nextRoute === 'quotes' && targetId !== undefined) {
       setActiveQuoteId(targetId || null);
       window.location.hash = targetId ? `#/${nextRoute}/${targetId}` : `#/${nextRoute}`;
+    } else if (nextRoute === 'comm_projects' && targetId !== undefined) {
+      setActiveProjectId(targetId || null);
+      window.location.hash = targetId ? `#/${nextRoute}/${targetId}` : `#/${nextRoute}`;
     } else {
       window.location.hash = `#/${nextRoute}`;
     }
@@ -440,6 +528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRouteState(parsed.route);
       if (parsed.route === 'builder' && parsed.targetId) setActiveAnalysisId(parsed.targetId);
       if (parsed.route === 'quotes') setActiveQuoteId(parsed.targetId);
+      if (parsed.route === 'comm_projects') setActiveProjectId(parsed.targetId);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -488,6 +577,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             labour: ATTACHED_LABOUR,
             analyses: ATTACHED_ANALYSES,
             quotes: [],
+            commercialProjects: [],
+            purchaseOrders: [],
+            payments: [],
+            otherCosts: [],
+            paymentRequests: [],
             customColumns: ATTACHED_CUSTOM_COLUMNS,
             settings: seededSettings,
           });
@@ -496,6 +590,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setLabour(ATTACHED_LABOUR);
           setAnalyses(ATTACHED_ANALYSES);
           setQuotes([]);
+          setCommercialProjects([]);
+          setPurchaseOrders([]);
+          setPayments([]);
+          setOtherCosts([]);
+          setPaymentRequests([]);
           setCustomColumns(ATTACHED_CUSTOM_COLUMNS);
           setSettings(seededSettings);
           setActiveAnalysisId((prev) => prev || ATTACHED_ANALYSES[0]?.id || null);
@@ -579,6 +678,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setLabour(loaded.labour);
           setAnalyses(finalAnalyses);
           setQuotes(loaded.quotes || []);
+          setCommercialProjects(loaded.commercialProjects || []);
+          setPurchaseOrders(loaded.purchaseOrders || []);
+          setPayments(loaded.payments || []);
+          setOtherCosts(loaded.otherCosts || []);
+          setPaymentRequests(loaded.paymentRequests || []);
           setCustomColumns(finalColumns);
           setSettings(finalSettings);
           setActiveAnalysisId((prev) =>
@@ -671,6 +775,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let gotFirstLab = false;
         let gotFirstRa = false;
         let gotFirstQ = false;
+        let gotFirstProj = false;
+        let gotFirstPo = false;
+        let gotFirstPay = false;
+        let gotFirstOc = false;
+        let gotFirstPr = false;
 
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
@@ -888,6 +997,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
           },
+          onCommercialProjects: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstProj;
+            gotFirstProj = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.commercialProjects.length === 0) {
+              localRef.current = { ...localRef.current, commercialProjects: items };
+              setCommercialProjects(items);
+              if (items.length > 0) {
+                void storageRepository.saveCommercialProjectsBulk(items).catch(() => {});
+              }
+            }
+          },
+          onPurchaseOrders: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstPo;
+            gotFirstPo = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.purchaseOrders.length === 0) {
+              localRef.current = { ...localRef.current, purchaseOrders: items };
+              setPurchaseOrders(items);
+              if (items.length > 0) {
+                void storageRepository.savePurchaseOrdersBulk(items).catch(() => {});
+              }
+            }
+          },
+          onPayments: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstPay;
+            gotFirstPay = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.payments.length === 0) {
+              localRef.current = { ...localRef.current, payments: items };
+              setPayments(items);
+              if (items.length > 0) {
+                void storageRepository.savePaymentsBulk(items).catch(() => {});
+              }
+            }
+          },
+          onOtherCosts: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstOc;
+            gotFirstOc = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.otherCosts.length === 0) {
+              localRef.current = { ...localRef.current, otherCosts: items };
+              setOtherCosts(items);
+              if (items.length > 0) {
+                void storageRepository.saveOtherCostsBulk(items).catch(() => {});
+              }
+            }
+          },
+          onPaymentRequests: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstPr;
+            gotFirstPr = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.paymentRequests.length === 0) {
+              localRef.current = { ...localRef.current, paymentRequests: items };
+              setPaymentRequests(items);
+              if (items.length > 0) {
+                void storageRepository.savePaymentRequestsBulk(items).catch(() => {});
+              }
+            }
+          },
           onCustomColumns: (items) => {
             if (cancelled) return;
             localRef.current = { ...localRef.current, customColumns: items };
@@ -1065,6 +1234,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         labour: nextLabs,
         analyses: nextRas,
         quotes: localRef.current.quotes,
+        commercialProjects: localRef.current.commercialProjects,
+        purchaseOrders: localRef.current.purchaseOrders,
+        payments: localRef.current.payments,
+        otherCosts: localRef.current.otherCosts,
+        paymentRequests: localRef.current.paymentRequests,
         customColumns: nextCols,
         settings: nextSettings,
       });
@@ -1831,6 +2005,87 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeAnalysisId, cloudUser, markSaved, pushToast]
   );
 
+  const syncAnalysesWithLatestRates = useCallback(
+    async (
+      targetIds?: string[]
+    ): Promise<{ updatedAnalysesCount: number; updatedRowsCount: number }> => {
+      const allAnalyses = localRef.current.analyses;
+      const targetSet =
+        targetIds && targetIds.length > 0 ? new Set(targetIds) : null;
+      const subset = targetSet
+        ? allAnalyses.filter((a) => targetSet.has(a.id))
+        : allAnalyses;
+
+      if (subset.length === 0) {
+        return { updatedAnalysesCount: 0, updatedRowsCount: 0 };
+      }
+
+      const timestamp = nowIso();
+      const synced = syncAnalysesWithLibraries(
+        subset,
+        localRef.current.materials,
+        localRef.current.labour,
+        localRef.current.customColumns,
+        { syncWastage: true, timestamp }
+      );
+
+      if (synced.changedAnalyses.length === 0) {
+        pushToast('All selected rate analyses already match the latest library rates.', 'info');
+        return { updatedAnalysesCount: 0, updatedRowsCount: 0 };
+      }
+
+      setSaveStatus('saving');
+      try {
+        await storageRepository.saveAnalysesBulk(synced.changedAnalyses);
+        const changedMap = new Map(synced.changedAnalyses.map((a) => [a.id, a]));
+        const wsId = activeWsIdRef.current;
+
+        if (cloudUser && wsId) {
+          const prevMap = new Map(allAnalyses.map((a) => [a.id, a]));
+          const results = await Promise.allSettled(
+            synced.changedAnalyses.map((a) =>
+              firestoreRepository.saveAnalysisMerged(
+                wsId,
+                cloudUser.uid,
+                prevMap.get(a.id) || null,
+                a
+              )
+            )
+          );
+          const mergedBack = results
+            .filter(
+              (r): r is PromiseFulfilledResult<RateAnalysisRecord> =>
+                r.status === 'fulfilled'
+            )
+            .map((r) => r.value);
+          if (mergedBack.length > 0) {
+            await storageRepository.saveAnalysesBulk(mergedBack);
+            mergedBack.forEach((a) => changedMap.set(a.id, a));
+          }
+        }
+
+        setAnalyses((prev) =>
+          prev
+            .map((a) => changedMap.get(a.id) || a)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        );
+        markSaved();
+        pushToast(
+          `Updated ${synced.changedAnalyses.length} rate analysis(es) (${synced.updatedRowCount} resource row(s)) to latest library prices.`
+        );
+        return {
+          updatedAnalysesCount: synced.changedAnalyses.length,
+          updatedRowsCount: synced.updatedRowCount,
+        };
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to update rate analyses from library.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
   // --- Quote Tracking CRUD ---
   const saveQuote = useCallback(
     async (
@@ -2080,6 +2335,448 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [cloudUser, markSaved, pushToast]
   );
 
+  // --- Project Commercial Tracker CRUD ---
+  const saveCommercialProject = useCallback(
+    async (record: CommercialProject, silent = false): Promise<CommercialProject> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const updated: CommercialProject = {
+        ...record,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.saveCommercialProject(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.saveCommercialProject(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setCommercialProjects((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x)).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+          : [updated, ...prev];
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved project ${updated.projectCode}`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deleteCommercialProject = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deleteCommercialProject(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deleteCommercialProject(wsId, id).catch(() => {});
+      }
+      setCommercialProjects((prev) => prev.filter((x) => x.id !== id));
+      setActiveProjectId((prev) => (prev === id ? null : prev));
+      markSaved();
+      pushToast('Project deleted. Linked POs, payments, and requests remain archived.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportCommercialProjects = useCallback(
+    async (records: CommercialProject[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      await storageRepository.saveCommercialProjectsBulk(records);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      }
+      setCommercialProjects((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        records.forEach((r) => map.set(r.id, r));
+        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      });
+      markSaved();
+    },
+    [cloudUser, markSaved]
+  );
+
+  const savePurchaseOrder = useCallback(
+    async (record: PurchaseOrder, silent = false): Promise<PurchaseOrder> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const vals = calculatePoValues({
+        valueBeforeGst: record.valueBeforeGst,
+        gstRate: record.gstRate,
+        adjustmentAmount: record.adjustmentAmount,
+      });
+      const updated: PurchaseOrder = {
+        ...record,
+        valueBeforeGst: vals.valueBeforeGst,
+        gstRate: vals.gstRate,
+        gstAmount: vals.gstAmount,
+        totalValueInclGst: vals.totalValueInclGst,
+        adjustmentAmount: vals.adjustmentAmount,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.savePurchaseOrder(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePurchaseOrder(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setPurchaseOrders((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x)).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+          : [updated, ...prev];
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved PO ${updated.poNumber}`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const duplicatePurchaseOrder = useCallback(
+    async (id: string): Promise<PurchaseOrder | null> => {
+      const target = purchaseOrders.find((p) => p.id === id);
+      if (!target) return null;
+      const timestamp = nowIso();
+      const copy: PurchaseOrder = {
+        ...target,
+        id: generateUid('po'),
+        poNumber: generateSequentialCode(purchaseOrders.map((p) => p.poNumber), 'PO'),
+        poDate: todayIsoDate(),
+        status: 'Open',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      return savePurchaseOrder(copy);
+    },
+    [purchaseOrders, savePurchaseOrder]
+  );
+
+  const deletePurchaseOrder = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deletePurchaseOrder(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deletePurchaseOrder(wsId, id).catch(() => {});
+      }
+      setPurchaseOrders((prev) => prev.filter((x) => x.id !== id));
+      markSaved();
+      pushToast('Purchase order removed.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportPurchaseOrders = useCallback(
+    async (records: PurchaseOrder[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      const normalized = records.map((r) => {
+        const v = calculatePoValues({
+          valueBeforeGst: r.valueBeforeGst,
+          gstRate: r.gstRate,
+          adjustmentAmount: r.adjustmentAmount,
+        });
+        return { ...r, ...v };
+      });
+      await storageRepository.savePurchaseOrdersBulk(normalized);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePurchaseOrdersBulk(wsId, cloudUser.uid, normalized).catch(() => {});
+      }
+      setPurchaseOrders((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        normalized.forEach((r) => map.set(r.id, r));
+        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      });
+      markSaved();
+    },
+    [cloudUser, markSaved]
+  );
+
+  const savePayment = useCallback(
+    async (record: PaymentRecord, silent = false): Promise<PaymentRecord> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const updated: PaymentRecord = {
+        ...record,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.savePayment(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePayment(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setPayments((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x)).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+          : [updated, ...prev];
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved payment ${updated.paymentRef} (${updated.status})`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const reversePayment = useCallback(
+    async (id: string, reason = ''): Promise<PaymentRecord | null> => {
+      const target = payments.find((p) => p.id === id);
+      if (!target || target.status !== 'Posted') return null;
+      const timestamp = nowIso();
+      const reversalRef = generateSequentialCode(payments.map((p) => p.paymentRef), 'REV');
+      const reversal: PaymentRecord = {
+        id: generateUid('pay'),
+        paymentRef: reversalRef,
+        paymentDate: todayIsoDate(),
+        projectId: target.projectId,
+        vendorName: target.vendorName,
+        description: `Reversal of ${target.paymentRef}${reason ? `: ${reason}` : ''}`,
+        category: target.category,
+        amount: -Math.abs(target.amount),
+        method: target.method,
+        transactionRef: target.transactionRef ? `REV-${target.transactionRef}` : '',
+        status: 'Posted',
+        reversesPaymentId: target.id,
+        allocations: (target.allocations || []).map((a) => ({
+          poId: a.poId,
+          amount: -Math.abs(a.amount),
+        })),
+        remarks: reason.trim() || `Audit reversal preserving original posted record ${target.paymentRef}.`,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      const originalUpdated: PaymentRecord = {
+        ...target,
+        status: 'Reversed',
+        remarks: target.remarks
+          ? `${target.remarks}\nReversed by ${reversalRef} on ${todayIsoDate()}.`
+          : `Reversed by ${reversalRef} on ${todayIsoDate()}.`,
+        updatedAt: timestamp,
+      };
+      await storageRepository.savePaymentsBulk([originalUpdated, reversal]);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, [originalUpdated, reversal]).catch(() => {});
+      }
+      setPayments((prev) => [reversal, ...prev.map((x) => (x.id === originalUpdated.id ? originalUpdated : x))]);
+      markSaved();
+      pushToast(`Reversed ${target.paymentRef} via audit entry ${reversalRef}.`);
+      return reversal;
+    },
+    [payments, cloudUser, markSaved, pushToast]
+  );
+
+  const deletePayment = useCallback(
+    async (id: string) => {
+      const target = payments.find((p) => p.id === id);
+      if (target && target.status === 'Posted') {
+        pushToast('Posted payments cannot be deleted. Use Reverse to maintain audit trail.', 'warning');
+        return;
+      }
+      setSaveStatus('saving');
+      await storageRepository.deletePayment(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deletePayment(wsId, id).catch(() => {});
+      }
+      setPayments((prev) => prev.filter((x) => x.id !== id));
+      markSaved();
+      pushToast('Draft payment deleted.');
+    },
+    [payments, cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportPayments = useCallback(
+    async (records: PaymentRecord[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      await storageRepository.savePaymentsBulk(records);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      }
+      setPayments((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        records.forEach((r) => map.set(r.id, r));
+        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      });
+      markSaved();
+    },
+    [cloudUser, markSaved]
+  );
+
+  const saveOtherCost = useCallback(
+    async (record: OtherProjectCost, silent = false): Promise<OtherProjectCost> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const updated: OtherProjectCost = {
+        ...record,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.saveOtherCost(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.saveOtherCost(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setOtherCosts((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x)).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+          : [updated, ...prev];
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved cost entry ${updated.costRef}`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deleteOtherCost = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deleteOtherCost(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deleteOtherCost(wsId, id).catch(() => {});
+      }
+      setOtherCosts((prev) => prev.filter((x) => x.id !== id));
+      markSaved();
+      pushToast('Cost entry deleted.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportOtherCosts = useCallback(
+    async (records: OtherProjectCost[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      await storageRepository.saveOtherCostsBulk(records);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.saveOtherCostsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      }
+      setOtherCosts((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        records.forEach((r) => map.set(r.id, r));
+        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      });
+      markSaved();
+    },
+    [cloudUser, markSaved]
+  );
+
+  const savePaymentRequest = useCallback(
+    async (record: PaymentRequestRecord, silent = false): Promise<PaymentRequestRecord> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const totals = computePaymentRequestTotals(
+        record.lines || [],
+        record.isAdvance,
+        record.advanceAmount,
+        record.gstBasis
+      );
+      const updated: PaymentRequestRecord = {
+        ...record,
+        totalPoValueSnapshot: totals.totalPoValue,
+        totalPreviousPaymentsSnapshot: totals.totalPreviousPayments,
+        totalOutstandingBeforeSnapshot: totals.totalOutstandingBefore,
+        totalPriorPendingSnapshot: totals.totalPriorPending,
+        totalRequestedAmount: totals.totalRequestedAmount,
+        totalProjectedAfterSnapshot: totals.totalProjectedAfter,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.savePaymentRequest(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePaymentRequest(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setPaymentRequests((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x)).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+          : [updated, ...prev];
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved payment request ${updated.requestNumber}`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const duplicatePaymentRequest = useCallback(
+    async (id: string): Promise<PaymentRequestRecord | null> => {
+      const target = paymentRequests.find((r) => r.id === id);
+      if (!target) return null;
+      const timestamp = nowIso();
+      const copy: PaymentRequestRecord = {
+        ...JSON.parse(JSON.stringify(target)),
+        id: generateUid('prq'),
+        requestNumber: generateSequentialCode(paymentRequests.map((r) => r.requestNumber), 'PRQ'),
+        requestDate: todayIsoDate(),
+        status: 'Draft',
+        history: [],
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      return savePaymentRequest(copy);
+    },
+    [paymentRequests, savePaymentRequest]
+  );
+
+  const refreshPaymentRequestBalances = useCallback(
+    async (id: string): Promise<PaymentRequestRecord | null> => {
+      const target = paymentRequests.find((r) => r.id === id);
+      if (!target) return null;
+      const check = detectStalePaymentRequest(target, purchaseOrders, payments, paymentRequests);
+      if (!check.isStale) {
+        pushToast(`${target.requestNumber} already matches live PO balances.`, 'info');
+        return target;
+      }
+      const timestamp = nowIso();
+      const prevEntry = {
+        id: generateUid('prh'),
+        savedAt: timestamp,
+        note: `Snapshot before refreshing live PO balances (${check.diffs.length} line(s) changed)`,
+        totalRequestedAmount: target.totalRequestedAmount,
+        totalOutstandingBefore: target.totalOutstandingBeforeSnapshot,
+        totalPreviousPayments: target.totalPreviousPaymentsSnapshot,
+        linesSnapshot: JSON.parse(JSON.stringify(target.lines)),
+      };
+      const updated: PaymentRequestRecord = {
+        ...target,
+        lines: check.refreshedLines,
+        history: [prevEntry, ...(target.history || [])].slice(0, 50),
+        updatedAt: timestamp,
+      };
+      const saved = await savePaymentRequest(updated, true);
+      pushToast(`Refreshed ${saved.requestNumber} with latest PO balances. Prior snapshot saved in history.`);
+      return saved;
+    },
+    [paymentRequests, purchaseOrders, payments, savePaymentRequest, pushToast]
+  );
+
+  const deletePaymentRequest = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deletePaymentRequest(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deletePaymentRequest(wsId, id).catch(() => {});
+      }
+      setPaymentRequests((prev) => prev.filter((x) => x.id !== id));
+      markSaved();
+      pushToast('Payment request deleted.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
   // --- Custom Columns ---
   const saveCustomColumn = useCallback(
     async (col: CustomColumnDefinition) => {
@@ -2177,11 +2874,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, changed).catch(() => {});
         }
         setQuotes(nextQuotes);
+      } else if (scope === 'project') {
+        const changed: CommercialProject[] = [];
+        const nextProjects = commercialProjects.map((p) => {
+          if (!(id in (p.customFields || {}))) return p;
+          const cf = { ...p.customFields };
+          delete cf[id];
+          const updated = { ...p, customFields: cf };
+          changed.push(updated);
+          return updated;
+        });
+        await storageRepository.saveCommercialProjectsBulk(nextProjects);
+        if (cloudUser && wsId && changed.length > 0) {
+          await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, changed).catch(() => {});
+        }
+        setCommercialProjects(nextProjects);
       }
       markSaved();
       pushToast('Custom column and associated values removed.');
     },
-    [materials, labour, analyses, quotes, cloudUser, markSaved, pushToast]
+    [materials, labour, analyses, quotes, commercialProjects, cloudUser, markSaved, pushToast]
   );
 
   // --- Settings & Backup ---
@@ -2219,10 +2931,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       labour,
       analyses,
       quotes,
+      commercialProjects,
+      purchaseOrders,
+      payments,
+      otherCosts,
+      paymentRequests,
       customColumns,
       settings,
     }),
-    [materials, labour, analyses, quotes, customColumns, settings]
+    [
+      materials,
+      labour,
+      analyses,
+      quotes,
+      commercialProjects,
+      purchaseOrders,
+      payments,
+      otherCosts,
+      paymentRequests,
+      customColumns,
+      settings,
+    ]
   );
 
   const restoreBackupPayload = useCallback(
@@ -2230,6 +2959,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSaveStatus('saving');
       const wsId = activeWsIdRef.current;
       const incomingQuotes = Array.isArray(payload.quotes) ? payload.quotes : [];
+      const incomingProjects = Array.isArray(payload.commercialProjects) ? payload.commercialProjects : [];
+      const incomingPos = Array.isArray(payload.purchaseOrders) ? payload.purchaseOrders : [];
+      const incomingPayments = Array.isArray(payload.payments) ? payload.payments : [];
+      const incomingCosts = Array.isArray(payload.otherCosts) ? payload.otherCosts : [];
+      const incomingPrs = Array.isArray(payload.paymentRequests) ? payload.paymentRequests : [];
+
       if (mode === 'replace') {
         const mergedSettings = { ...DEFAULT_SETTINGS, ...payload.settings, hasSeededSampleData: true };
         await storageRepository.replaceAll({
@@ -2237,6 +2972,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           labour: payload.labour,
           analyses: payload.analyses,
           quotes: incomingQuotes,
+          commercialProjects: incomingProjects,
+          purchaseOrders: incomingPos,
+          payments: incomingPayments,
+          otherCosts: incomingCosts,
+          paymentRequests: incomingPrs,
           customColumns: payload.customColumns,
           settings: mergedSettings,
         });
@@ -2246,6 +2986,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             labour: payload.labour,
             analyses: payload.analyses,
             quotes: incomingQuotes,
+            commercialProjects: incomingProjects,
+            purchaseOrders: incomingPos,
+            payments: incomingPayments,
+            otherCosts: incomingCosts,
+            paymentRequests: incomingPrs,
             customColumns: payload.customColumns,
             settings: mergedSettings,
           });
@@ -2254,10 +2999,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLabour(payload.labour);
         setAnalyses(payload.analyses);
         setQuotes(incomingQuotes);
+        setCommercialProjects(incomingProjects);
+        setPurchaseOrders(incomingPos);
+        setPayments(incomingPayments);
+        setOtherCosts(incomingCosts);
+        setPaymentRequests(incomingPrs);
         setCustomColumns(payload.customColumns);
         setSettings(mergedSettings);
         setActiveAnalysisId(payload.analyses[0]?.id || null);
         setActiveQuoteId(null);
+        setActiveProjectId(null);
         pushToast('Backup restored (replaced workspace data).');
       } else {
         const matMap = new Map(materials.map((m) => [m.id, m]));
@@ -2268,6 +3019,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payload.analyses.forEach((a) => { if (!raMap.has(a.id)) raMap.set(a.id, a); });
         const qtMap = new Map(quotes.map((q) => [q.id, q]));
         incomingQuotes.forEach((q) => { if (!qtMap.has(q.id)) qtMap.set(q.id, q); });
+        const prjMap = new Map(commercialProjects.map((x) => [x.id, x]));
+        incomingProjects.forEach((x) => { if (!prjMap.has(x.id)) prjMap.set(x.id, x); });
+        const poMap = new Map(purchaseOrders.map((x) => [x.id, x]));
+        incomingPos.forEach((x) => { if (!poMap.has(x.id)) poMap.set(x.id, x); });
+        const payMap = new Map(payments.map((x) => [x.id, x]));
+        incomingPayments.forEach((x) => { if (!payMap.has(x.id)) payMap.set(x.id, x); });
+        const ocMap = new Map(otherCosts.map((x) => [x.id, x]));
+        incomingCosts.forEach((x) => { if (!ocMap.has(x.id)) ocMap.set(x.id, x); });
+        const prMap = new Map(paymentRequests.map((x) => [x.id, x]));
+        incomingPrs.forEach((x) => { if (!prMap.has(x.id)) prMap.set(x.id, x); });
         const ccMap = new Map(customColumns.map((c) => [c.id, c]));
         payload.customColumns.forEach((c) => { if (!ccMap.has(c.id)) ccMap.set(c.id, c); });
 
@@ -2276,6 +3037,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           labour: Array.from(labMap.values()),
           analyses: Array.from(raMap.values()),
           quotes: Array.from(qtMap.values()),
+          commercialProjects: Array.from(prjMap.values()),
+          purchaseOrders: Array.from(poMap.values()),
+          payments: Array.from(payMap.values()),
+          otherCosts: Array.from(ocMap.values()),
+          paymentRequests: Array.from(prMap.values()),
           customColumns: Array.from(ccMap.values()),
           settings: { ...settings, hasSeededSampleData: true },
         };
@@ -2287,12 +3053,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLabour(merged.labour);
         setAnalyses(merged.analyses);
         setQuotes(merged.quotes);
+        setCommercialProjects(merged.commercialProjects);
+        setPurchaseOrders(merged.purchaseOrders);
+        setPayments(merged.payments);
+        setOtherCosts(merged.otherCosts);
+        setPaymentRequests(merged.paymentRequests);
         setCustomColumns(merged.customColumns);
         pushToast('Backup merged cleanly without overwriting existing records.');
       }
       markSaved();
     },
-    [materials, labour, analyses, quotes, customColumns, settings, cloudUser, markSaved, pushToast]
+    [
+      materials,
+      labour,
+      analyses,
+      quotes,
+      commercialProjects,
+      purchaseOrders,
+      payments,
+      otherCosts,
+      paymentRequests,
+      customColumns,
+      settings,
+      cloudUser,
+      markSaved,
+      pushToast,
+    ]
   );
 
   const loadSampleDataset = useCallback(async () => {
@@ -2308,6 +3094,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...labour.map((l) => firestoreRepository.deleteLabour(wsId, l.id)),
         ...analyses.map((a) => firestoreRepository.deleteAnalysis(wsId, a.id)),
         ...quotes.map((q) => firestoreRepository.deleteQuote(wsId, q.id)),
+        ...commercialProjects.map((x) => firestoreRepository.deleteCommercialProject(wsId, x.id)),
+        ...purchaseOrders.map((x) => firestoreRepository.deletePurchaseOrder(wsId, x.id)),
+        ...payments.map((x) => firestoreRepository.deletePayment(wsId, x.id)),
+        ...otherCosts.map((x) => firestoreRepository.deleteOtherCost(wsId, x.id)),
+        ...paymentRequests.map((x) => firestoreRepository.deletePaymentRequest(wsId, x.id)),
         ...customColumns.map((c) => firestoreRepository.deleteCustomColumn(wsId, c.id)),
       ]);
     }
@@ -2318,13 +3109,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLabour([]);
     setAnalyses([]);
     setQuotes([]);
+    setCommercialProjects([]);
+    setPurchaseOrders([]);
+    setPayments([]);
+    setOtherCosts([]);
+    setPaymentRequests([]);
     setCustomColumns([]);
     setSettings(nextSettings);
     setActiveAnalysisId(null);
     setActiveQuoteId(null);
+    setActiveProjectId(null);
     markSaved();
     pushToast('Workspace cleared. All records removed.', 'info');
-  }, [cloudUser, materials, labour, analyses, quotes, customColumns, settings, markSaved, pushToast]);
+  }, [
+    cloudUser,
+    materials,
+    labour,
+    analyses,
+    quotes,
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
+    customColumns,
+    settings,
+    markSaved,
+    pushToast,
+  ]);
 
   const sendItemsToBom = useCallback(
     (items: BomLineItem[]) => {
@@ -2358,6 +3170,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveAnalysisId,
         activeQuoteId,
         setActiveQuoteId,
+        activeProjectId,
+        setActiveProjectId,
         cloudUser,
         authReady,
         isSigningIn,
@@ -2377,6 +3191,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         labour,
         analyses,
         quotes,
+        commercialProjects,
+        purchaseOrders,
+        payments,
+        otherCosts,
+        paymentRequests,
         customColumns,
         settings,
         toasts,
@@ -2399,6 +3218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         duplicateAnalysis,
         deleteAnalysis,
         deleteAnalysesBulk,
+        syncAnalysesWithLatestRates,
         saveQuote,
         duplicateQuoteAsRevision,
         bulkUpdateQuoteStatus,
@@ -2406,6 +3226,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteQuote,
         deleteQuotesBulk,
         bulkImportQuotes,
+        saveCommercialProject,
+        deleteCommercialProject,
+        bulkImportCommercialProjects,
+        savePurchaseOrder,
+        duplicatePurchaseOrder,
+        deletePurchaseOrder,
+        bulkImportPurchaseOrders,
+        savePayment,
+        reversePayment,
+        deletePayment,
+        bulkImportPayments,
+        saveOtherCost,
+        deleteOtherCost,
+        bulkImportOtherCosts,
+        savePaymentRequest,
+        duplicatePaymentRequest,
+        refreshPaymentRequestBalances,
+        deletePaymentRequest,
         saveCustomColumn,
         deleteCustomColumn,
         updateSettings,

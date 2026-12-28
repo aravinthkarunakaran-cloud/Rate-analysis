@@ -20,9 +20,14 @@ import {
 } from 'firebase/firestore';
 import {
   AppSettings,
+  CommercialProject,
   CustomColumnDefinition,
   LabourRecord,
   MaterialRecord,
+  OtherProjectCost,
+  PaymentRecord,
+  PaymentRequestRecord,
+  PurchaseOrder,
   QuoteCustomFieldValue,
   QuoteRecord,
   RateAnalysisRecord,
@@ -185,6 +190,10 @@ function buildWorkspacePayload(
       .map((s) => clip(s, 60)),
     defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
     defaultQuoteGstRate: nonNeg(settings.defaultQuoteGstRate ?? 18, 100),
+    defaultCommercialCostBasis:
+      settings.defaultCommercialCostBasis === 'incl_gst' ? 'incl_gst' : 'excl_gst',
+    defaultPaymentRequestBasis:
+      settings.defaultPaymentRequestBasis === 'excl_gst' ? 'excl_gst' : 'incl_gst',
     lastBackupAt: clip(settings.lastBackupAt || '', 64),
     hasImportedWorkingSheet: true,
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
@@ -207,6 +216,10 @@ function buildMutableSettingsPayload(settings: AppSettings) {
       .map((s) => clip(s, 60)),
     defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
     defaultQuoteGstRate: nonNeg(settings.defaultQuoteGstRate ?? 18, 100),
+    defaultCommercialCostBasis:
+      settings.defaultCommercialCostBasis === 'incl_gst' ? 'incl_gst' : 'excl_gst',
+    defaultPaymentRequestBasis:
+      settings.defaultPaymentRequestBasis === 'excl_gst' ? 'excl_gst' : 'incl_gst',
     lastBackupAt: clip(settings.lastBackupAt || '', 64),
     hasImportedWorkingSheet: true,
     updatedAt: serverTimestamp(),
@@ -329,7 +342,182 @@ function mapSettingsPartial(d: Record<string, unknown>): Partial<AppSettings> {
       typeof d.defaultQuoteGstRate === 'number' && Number.isFinite(d.defaultQuoteGstRate)
         ? d.defaultQuoteGstRate
         : 18,
+    defaultCommercialCostBasis:
+      d.defaultCommercialCostBasis === 'incl_gst' ? 'incl_gst' : 'excl_gst',
+    defaultPaymentRequestBasis:
+      d.defaultPaymentRequestBasis === 'excl_gst' ? 'excl_gst' : 'incl_gst',
     lastBackupAt: (d.lastBackupAt as string) || undefined,
+  };
+}
+
+function finiteNum(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function mapCommercialProjectDoc(id: string, d: Record<string, unknown>): CommercialProject {
+  const validStatus = ['Active', 'On Hold', 'Completed'];
+  const override = d.costBasisOverride;
+  return {
+    id,
+    projectCode: String(d.projectCode ?? ''),
+    projectName: String(d.projectName ?? ''),
+    clientName: String(d.clientName ?? ''),
+    location: String(d.location ?? ''),
+    projectManager: String(d.projectManager ?? ''),
+    awardedValue: nonNeg(d.awardedValue),
+    approvedVariationValue: finiteNum(d.approvedVariationValue),
+    targetBudget: nonNeg(d.targetBudget),
+    startDate: String(d.startDate ?? ''),
+    expectedCompletionDate: String(d.expectedCompletionDate ?? ''),
+    status: validStatus.includes(String(d.status))
+      ? (d.status as CommercialProject['status'])
+      : 'Active',
+    costBasisOverride:
+      override === 'excl_gst' || override === 'incl_gst' ? override : undefined,
+    remarks: String(d.remarks ?? ''),
+    customFields: sanitizeQuoteCustomMap(d.customFields),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapPurchaseOrderDoc(id: string, d: Record<string, unknown>): PurchaseOrder {
+  const validStatus = ['Open', 'Partially Paid', 'Fully Paid', 'Closed', 'Cancelled'];
+  return {
+    id,
+    poNumber: String(d.poNumber ?? ''),
+    poDate: String(d.poDate ?? ''),
+    projectId: String(d.projectId ?? ''),
+    vendorName: String(d.vendorName ?? ''),
+    vendorContact: String(d.vendorContact ?? ''),
+    description: String(d.description ?? ''),
+    valueBeforeGst: nonNeg(d.valueBeforeGst),
+    gstRate: nonNeg(d.gstRate, 100),
+    gstAmount: nonNeg(d.gstAmount),
+    totalValueInclGst: nonNeg(d.totalValueInclGst),
+    adjustmentAmount: finiteNum(d.adjustmentAmount),
+    requiredPaymentDate: String(d.requiredPaymentDate ?? ''),
+    status: validStatus.includes(String(d.status))
+      ? (d.status as PurchaseOrder['status'])
+      : 'Open',
+    remarks: String(d.remarks ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapPaymentDoc(id: string, d: Record<string, unknown>): PaymentRecord {
+  const validCat = ['Material', 'Labour', 'Subcontract', 'Transport', 'Site Expense', 'Other'];
+  const validMethod = ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Cash', 'Other'];
+  const validStatus = ['Draft', 'Posted', 'Reversed'];
+  return {
+    id,
+    paymentRef: String(d.paymentRef ?? ''),
+    paymentDate: String(d.paymentDate ?? ''),
+    projectId: String(d.projectId ?? ''),
+    vendorName: String(d.vendorName ?? ''),
+    description: String(d.description ?? ''),
+    category: validCat.includes(String(d.category))
+      ? (d.category as PaymentRecord['category'])
+      : 'Material',
+    amount: finiteNum(d.amount),
+    method: validMethod.includes(String(d.method))
+      ? (d.method as PaymentRecord['method'])
+      : 'Bank Transfer',
+    transactionRef: String(d.transactionRef ?? ''),
+    status: validStatus.includes(String(d.status))
+      ? (d.status as PaymentRecord['status'])
+      : 'Draft',
+    reversesPaymentId:
+      typeof d.reversesPaymentId === 'string' && d.reversesPaymentId
+        ? d.reversesPaymentId
+        : undefined,
+    allocations: Array.isArray(d.allocations)
+      ? d.allocations
+          .filter((a) => a && typeof a === 'object')
+          .map((a) => ({
+            poId: String((a as { poId?: unknown }).poId ?? ''),
+            amount: finiteNum((a as { amount?: unknown }).amount),
+          }))
+      : [],
+    allowOverAllocation: Boolean(d.allowOverAllocation),
+    remarks: String(d.remarks ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapOtherCostDoc(id: string, d: Record<string, unknown>): OtherProjectCost {
+  const validCat = ['Labour', 'Transport', 'Equipment', 'Site Expenses', 'Design', 'Subcontract', 'Other'];
+  const validEntry = ['Project Cost', 'Payment Only', 'Informational'];
+  return {
+    id,
+    costRef: String(d.costRef ?? ''),
+    costDate: String(d.costDate ?? ''),
+    projectId: String(d.projectId ?? ''),
+    category: validCat.includes(String(d.category))
+      ? (d.category as OtherProjectCost['category'])
+      : 'Site Expenses',
+    description: String(d.description ?? ''),
+    vendorName: String(d.vendorName ?? ''),
+    amountBeforeGst: nonNeg(d.amountBeforeGst),
+    gstAmount: nonNeg(d.gstAmount),
+    totalAmount: nonNeg(d.totalAmount),
+    includeInMargin: Boolean(d.includeInMargin),
+    entryType: validEntry.includes(String(d.entryType))
+      ? (d.entryType as OtherProjectCost['entryType'])
+      : 'Project Cost',
+    linkedPoId:
+      typeof d.linkedPoId === 'string' && d.linkedPoId ? d.linkedPoId : undefined,
+    remarks: String(d.remarks ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapPaymentRequestDoc(id: string, d: Record<string, unknown>): PaymentRequestRecord {
+  const validPriority = ['Normal', 'Urgent'];
+  const validMethod = ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Other'];
+  const validStatus = ['Draft', 'Submitted', 'Approved', 'Rejected', 'Paid', 'Cancelled'];
+  return {
+    id,
+    requestNumber: String(d.requestNumber ?? ''),
+    requestDate: String(d.requestDate ?? ''),
+    projectId: String(d.projectId ?? ''),
+    clientName: String(d.clientName ?? ''),
+    vendorName: String(d.vendorName ?? ''),
+    vendorContact: String(d.vendorContact ?? ''),
+    requestedBy: String(d.requestedBy ?? ''),
+    requiredPaymentDate: String(d.requiredPaymentDate ?? ''),
+    priority: validPriority.includes(String(d.priority))
+      ? (d.priority as PaymentRequestRecord['priority'])
+      : 'Normal',
+    paymentMethod: validMethod.includes(String(d.paymentMethod))
+      ? (d.paymentMethod as PaymentRequestRecord['paymentMethod'])
+      : 'Bank Transfer',
+    bankDetails: String(d.bankDetails ?? ''),
+    purpose: String(d.purpose ?? ''),
+    remarks: String(d.remarks ?? ''),
+    preparedBy: String(d.preparedBy ?? ''),
+    checkedBy: String(d.checkedBy ?? ''),
+    approvedBy: String(d.approvedBy ?? ''),
+    status: validStatus.includes(String(d.status))
+      ? (d.status as PaymentRequestRecord['status'])
+      : 'Draft',
+    isAdvance: Boolean(d.isAdvance),
+    advanceAmount: nonNeg(d.advanceAmount),
+    gstBasis: d.gstBasis === 'excl_gst' ? 'excl_gst' : 'incl_gst',
+    lines: Array.isArray(d.lines) ? (d.lines as PaymentRequestRecord['lines']) : [],
+    totalPoValueSnapshot: finiteNum(d.totalPoValueSnapshot),
+    totalPreviousPaymentsSnapshot: finiteNum(d.totalPreviousPaymentsSnapshot),
+    totalOutstandingBeforeSnapshot: finiteNum(d.totalOutstandingBeforeSnapshot),
+    totalPriorPendingSnapshot: finiteNum(d.totalPriorPendingSnapshot),
+    totalRequestedAmount: nonNeg(d.totalRequestedAmount),
+    totalProjectedAfterSnapshot: finiteNum(d.totalProjectedAfterSnapshot),
+    overOutstandingConfirmed: Boolean(d.overOutstandingConfirmed),
+    history: Array.isArray(d.history) ? (d.history as PaymentRequestRecord['history']) : [],
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
   };
 }
 
@@ -461,6 +649,183 @@ function buildQuotePayload(
   return base;
 }
 
+function buildCommercialProjectPayload(
+  ownerId: string,
+  p: CommercialProject,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(p.id);
+  const validStatus = ['Active', 'On Hold', 'Completed'];
+  return {
+    ownerId,
+    id,
+    projectCode: clip(p.projectCode || id, 64),
+    projectName: clip(p.projectName, 240),
+    clientName: clip(p.clientName, 200),
+    location: clip(p.location, 200),
+    projectManager: clip(p.projectManager, 120),
+    awardedValue: nonNeg(p.awardedValue),
+    approvedVariationValue: finiteNum(p.approvedVariationValue),
+    targetBudget: nonNeg(p.targetBudget),
+    startDate: clip(p.startDate, 32),
+    expectedCompletionDate: clip(p.expectedCompletionDate, 32),
+    status: validStatus.includes(p.status) ? p.status : 'Active',
+    costBasisOverride:
+      p.costBasisOverride === 'excl_gst' || p.costBasisOverride === 'incl_gst'
+        ? p.costBasisOverride
+        : '',
+    remarks: clip(p.remarks, 2000),
+    customFields: sanitizeQuoteCustomMap(p.customFields),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildPurchaseOrderPayload(
+  ownerId: string,
+  po: PurchaseOrder,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(po.id);
+  const validStatus = ['Open', 'Partially Paid', 'Fully Paid', 'Closed', 'Cancelled'];
+  return {
+    ownerId,
+    id,
+    poNumber: clip(po.poNumber || id, 80),
+    poDate: clip(po.poDate, 32),
+    projectId: safeId(po.projectId || 'unassigned'),
+    vendorName: clip(po.vendorName, 200),
+    vendorContact: clip(po.vendorContact || '', 200),
+    description: clip(po.description, 1000),
+    valueBeforeGst: nonNeg(po.valueBeforeGst),
+    gstRate: nonNeg(po.gstRate, 100),
+    gstAmount: nonNeg(po.gstAmount),
+    totalValueInclGst: nonNeg(po.totalValueInclGst),
+    adjustmentAmount: finiteNum(po.adjustmentAmount),
+    requiredPaymentDate: clip(po.requiredPaymentDate, 32),
+    status: validStatus.includes(po.status) ? po.status : 'Open',
+    remarks: clip(po.remarks, 2000),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildPaymentPayload(
+  ownerId: string,
+  pay: PaymentRecord,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(pay.id);
+  const validCat = ['Material', 'Labour', 'Subcontract', 'Transport', 'Site Expense', 'Other'];
+  const validMethod = ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Cash', 'Other'];
+  const validStatus = ['Draft', 'Posted', 'Reversed'];
+  return {
+    ownerId,
+    id,
+    paymentRef: clip(pay.paymentRef || id, 80),
+    paymentDate: clip(pay.paymentDate, 32),
+    projectId: safeId(pay.projectId || 'unassigned'),
+    vendorName: clip(pay.vendorName, 200),
+    description: clip(pay.description, 1000),
+    category: validCat.includes(pay.category) ? pay.category : 'Material',
+    amount: finiteNum(pay.amount),
+    method: validMethod.includes(pay.method) ? pay.method : 'Bank Transfer',
+    transactionRef: clip(pay.transactionRef, 120),
+    status: validStatus.includes(pay.status) ? pay.status : 'Draft',
+    reversesPaymentId: pay.reversesPaymentId ? safeId(pay.reversesPaymentId) : '',
+    allocations: stripUndefinedDeep(
+      (pay.allocations || []).slice(0, 100).map((a) => ({
+        poId: safeId(a.poId),
+        amount: finiteNum(a.amount),
+      }))
+    ),
+    allowOverAllocation: Boolean(pay.allowOverAllocation),
+    remarks: clip(pay.remarks, 2000),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildOtherCostPayload(
+  ownerId: string,
+  cost: OtherProjectCost,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(cost.id);
+  const validCat = ['Labour', 'Transport', 'Equipment', 'Site Expenses', 'Design', 'Subcontract', 'Other'];
+  const validEntry = ['Project Cost', 'Payment Only', 'Informational'];
+  return {
+    ownerId,
+    id,
+    costRef: clip(cost.costRef || id, 80),
+    costDate: clip(cost.costDate, 32),
+    projectId: safeId(cost.projectId || 'unassigned'),
+    category: validCat.includes(cost.category) ? cost.category : 'Site Expenses',
+    description: clip(cost.description, 1000),
+    vendorName: clip(cost.vendorName, 200),
+    amountBeforeGst: nonNeg(cost.amountBeforeGst),
+    gstAmount: nonNeg(cost.gstAmount),
+    totalAmount: nonNeg(cost.totalAmount),
+    includeInMargin: Boolean(cost.includeInMargin),
+    entryType: validEntry.includes(cost.entryType) ? cost.entryType : 'Project Cost',
+    linkedPoId: cost.linkedPoId ? safeId(cost.linkedPoId) : '',
+    remarks: clip(cost.remarks, 2000),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildPaymentRequestPayload(
+  ownerId: string,
+  req: PaymentRequestRecord,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(req.id);
+  const validPriority = ['Normal', 'Urgent'];
+  const validMethod = ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Other'];
+  const validStatus = ['Draft', 'Submitted', 'Approved', 'Rejected', 'Paid', 'Cancelled'];
+  return {
+    ownerId,
+    id,
+    requestNumber: clip(req.requestNumber || id, 80),
+    requestDate: clip(req.requestDate, 32),
+    projectId: safeId(req.projectId || 'unassigned'),
+    clientName: clip(req.clientName, 200),
+    vendorName: clip(req.vendorName, 200),
+    vendorContact: clip(req.vendorContact, 200),
+    requestedBy: clip(req.requestedBy, 120),
+    requiredPaymentDate: clip(req.requiredPaymentDate, 32),
+    priority: validPriority.includes(req.priority) ? req.priority : 'Normal',
+    paymentMethod: validMethod.includes(req.paymentMethod) ? req.paymentMethod : 'Bank Transfer',
+    bankDetails: clip(req.bankDetails, 600),
+    purpose: clip(req.purpose, 1000),
+    remarks: clip(req.remarks, 2000),
+    preparedBy: clip(req.preparedBy, 120),
+    checkedBy: clip(req.checkedBy, 120),
+    approvedBy: clip(req.approvedBy, 120),
+    status: validStatus.includes(req.status) ? req.status : 'Draft',
+    isAdvance: Boolean(req.isAdvance),
+    advanceAmount: nonNeg(req.advanceAmount),
+    gstBasis: req.gstBasis === 'excl_gst' ? 'excl_gst' : 'incl_gst',
+    lines: stripUndefinedDeep((req.lines || []).slice(0, 100)),
+    totalPoValueSnapshot: finiteNum(req.totalPoValueSnapshot),
+    totalPreviousPaymentsSnapshot: finiteNum(req.totalPreviousPaymentsSnapshot),
+    totalOutstandingBeforeSnapshot: finiteNum(req.totalOutstandingBeforeSnapshot),
+    totalPriorPendingSnapshot: finiteNum(req.totalPriorPendingSnapshot),
+    totalRequestedAmount: nonNeg(req.totalRequestedAmount),
+    totalProjectedAfterSnapshot: finiteNum(req.totalProjectedAfterSnapshot),
+    overOutstandingConfirmed: Boolean(req.overOutstandingConfirmed),
+    history: stripUndefinedDeep((req.history || []).slice(0, 50)),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
 function buildCustomColumnPayload(
   ownerId: string,
   col: CustomColumnDefinition,
@@ -471,7 +836,9 @@ function buildCustomColumnPayload(
   const base: Record<string, unknown> = {
     ownerId,
     id,
-    scope: ['material', 'labour', 'analysis', 'quote'].includes(col.scope) ? col.scope : 'material',
+    scope: ['material', 'labour', 'analysis', 'quote', 'project'].includes(col.scope)
+      ? col.scope
+      : 'material',
     name: clip(col.name || 'Custom Field', 80),
     dataType: ['text', 'number', 'currency', 'percentage', 'date', 'dropdown', 'checkbox'].includes(
       col.dataType
@@ -497,6 +864,11 @@ export interface CloudListenersCallbacks {
   onLabour: (items: LabourRecord[]) => void;
   onAnalyses: (items: RateAnalysisRecord[]) => void;
   onQuotes?: (items: QuoteRecord[]) => void;
+  onCommercialProjects?: (items: CommercialProject[]) => void;
+  onPurchaseOrders?: (items: PurchaseOrder[]) => void;
+  onPayments?: (items: PaymentRecord[]) => void;
+  onOtherCosts?: (items: OtherProjectCost[]) => void;
+  onPaymentRequests?: (items: PaymentRequestRecord[]) => void;
   onCustomColumns: (items: CustomColumnDefinition[]) => void;
   onError: (msg: string) => void;
 }
@@ -761,6 +1133,131 @@ export const firestoreRepository = {
           (error) => {
             console.warn('Quotes listener notice:', error.message);
           }
+        )
+      );
+    }
+
+    // Commercial Projects
+    if (cb.onCommercialProjects) {
+      const pPath = `${wsPath}/commercialProjects`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, pPath), limit(500)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${pPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapCommercialProjectDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onCommercialProjects?.(items);
+          },
+          (error) => console.warn('Commercial projects listener notice:', error.message)
+        )
+      );
+    }
+
+    // Purchase Orders
+    if (cb.onPurchaseOrders) {
+      const poPath = `${wsPath}/purchaseOrders`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, poPath), limit(1000)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${poPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapPurchaseOrderDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onPurchaseOrders?.(items);
+          },
+          (error) => console.warn('Purchase orders listener notice:', error.message)
+        )
+      );
+    }
+
+    // Payments
+    if (cb.onPayments) {
+      const payPath = `${wsPath}/payments`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, payPath), limit(1500)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${payPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapPaymentDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onPayments?.(items);
+          },
+          (error) => console.warn('Payments listener notice:', error.message)
+        )
+      );
+    }
+
+    // Other Project Costs
+    if (cb.onOtherCosts) {
+      const ocPath = `${wsPath}/otherCosts`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, ocPath), limit(1000)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${ocPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapOtherCostDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onOtherCosts?.(items);
+          },
+          (error) => console.warn('Other costs listener notice:', error.message)
+        )
+      );
+    }
+
+    // Payment Requests
+    if (cb.onPaymentRequests) {
+      const prPath = `${wsPath}/paymentRequests`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, prPath), limit(1000)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${prPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapPaymentRequestDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onPaymentRequests?.(items);
+          },
+          (error) => console.warn('Payment requests listener notice:', error.message)
         )
       );
     }
@@ -1241,6 +1738,262 @@ export const firestoreRepository = {
     }
   },
 
+  // --- Commercial Tracker CRUD ---
+  async saveCommercialProject(workspaceId: string, actorUid: string, item: CommercialProject): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/commercialProjects/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildCommercialProjectPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Commercial project cloud sync notice:', error);
+    }
+  },
+
+  async saveCommercialProjectsBulk(workspaceId: string, actorUid: string, items: CommercialProject[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/commercialProjects/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'commercialProjects', safeId(x.id)),
+            buildCommercialProjectPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Commercial projects bulk sync notice:', error);
+    }
+  },
+
+  async deleteCommercialProject(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/commercialProjects/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Commercial project delete notice:', error);
+    }
+  },
+
+  async savePurchaseOrder(workspaceId: string, actorUid: string, item: PurchaseOrder): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/purchaseOrders/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildPurchaseOrderPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Purchase order cloud sync notice:', error);
+    }
+  },
+
+  async savePurchaseOrdersBulk(workspaceId: string, actorUid: string, items: PurchaseOrder[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/purchaseOrders/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'purchaseOrders', safeId(x.id)),
+            buildPurchaseOrderPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Purchase orders bulk sync notice:', error);
+    }
+  },
+
+  async deletePurchaseOrder(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/purchaseOrders/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Purchase order delete notice:', error);
+    }
+  },
+
+  async savePayment(workspaceId: string, actorUid: string, item: PaymentRecord): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/payments/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildPaymentPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Payment cloud sync notice:', error);
+    }
+  },
+
+  async savePaymentsBulk(workspaceId: string, actorUid: string, items: PaymentRecord[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/payments/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'payments', safeId(x.id)),
+            buildPaymentPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Payments bulk sync notice:', error);
+    }
+  },
+
+  async deletePayment(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/payments/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Payment delete notice:', error);
+    }
+  },
+
+  async saveOtherCost(workspaceId: string, actorUid: string, item: OtherProjectCost): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/otherCosts/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildOtherCostPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Other cost cloud sync notice:', error);
+    }
+  },
+
+  async saveOtherCostsBulk(workspaceId: string, actorUid: string, items: OtherProjectCost[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/otherCosts/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'otherCosts', safeId(x.id)),
+            buildOtherCostPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Other costs bulk sync notice:', error);
+    }
+  },
+
+  async deleteOtherCost(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/otherCosts/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Other cost delete notice:', error);
+    }
+  },
+
+  async savePaymentRequest(workspaceId: string, actorUid: string, item: PaymentRequestRecord): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/paymentRequests/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildPaymentRequestPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Payment request cloud sync notice:', error);
+    }
+  },
+
+  async savePaymentRequestsBulk(workspaceId: string, actorUid: string, items: PaymentRequestRecord[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/paymentRequests/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'paymentRequests', safeId(x.id)),
+            buildPaymentRequestPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Payment requests bulk sync notice:', error);
+    }
+  },
+
+  async deletePaymentRequest(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/paymentRequests/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Payment request delete notice:', error);
+    }
+  },
+
   async uploadDatasetBatch(
     workspaceId: string,
     actorUid: string,
@@ -1250,6 +2003,11 @@ export const firestoreRepository = {
       labour: LabourRecord[];
       analyses: RateAnalysisRecord[];
       quotes?: QuoteRecord[];
+      commercialProjects?: CommercialProject[];
+      purchaseOrders?: PurchaseOrder[];
+      payments?: PaymentRecord[];
+      otherCosts?: OtherProjectCost[];
+      paymentRequests?: PaymentRequestRecord[];
       customColumns: CustomColumnDefinition[];
       settings: AppSettings;
     }
@@ -1284,25 +2042,47 @@ export const firestoreRepository = {
           : resolveDocMeta(path, actorUid);
 
       const quotesList = payload.quotes || [];
-      const [matMeta, labMeta, raMeta, qMeta, ccMeta] = await Promise.all([
-        Promise.all(
-          payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
-        ),
-        Promise.all(
-          payload.labour.map((l) => resolveChildMeta(`${wsPath}/labour/${safeId(l.id)}`))
-        ),
-        Promise.all(
-          payload.analyses.map((a) => resolveChildMeta(`${wsPath}/analyses/${safeId(a.id)}`))
-        ),
-        Promise.all(
-          quotesList.map((q) => resolveChildMeta(`${wsPath}/quotes/${safeId(q.id)}`))
-        ),
-        Promise.all(
-          payload.customColumns.map((c) =>
-            resolveChildMeta(`${wsPath}/customColumns/${safeId(c.id)}`)
-          )
-        ),
-      ]);
+      const projList = payload.commercialProjects || [];
+      const poList = payload.purchaseOrders || [];
+      const payList = payload.payments || [];
+      const ocList = payload.otherCosts || [];
+      const prList = payload.paymentRequests || [];
+
+      const [matMeta, labMeta, raMeta, qMeta, pMeta, poMeta, payMeta, ocMeta, prMeta, ccMeta] =
+        await Promise.all([
+          Promise.all(
+            payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
+          ),
+          Promise.all(
+            payload.labour.map((l) => resolveChildMeta(`${wsPath}/labour/${safeId(l.id)}`))
+          ),
+          Promise.all(
+            payload.analyses.map((a) => resolveChildMeta(`${wsPath}/analyses/${safeId(a.id)}`))
+          ),
+          Promise.all(
+            quotesList.map((q) => resolveChildMeta(`${wsPath}/quotes/${safeId(q.id)}`))
+          ),
+          Promise.all(
+            projList.map((x) => resolveChildMeta(`${wsPath}/commercialProjects/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            poList.map((x) => resolveChildMeta(`${wsPath}/purchaseOrders/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            payList.map((x) => resolveChildMeta(`${wsPath}/payments/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            ocList.map((x) => resolveChildMeta(`${wsPath}/otherCosts/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            prList.map((x) => resolveChildMeta(`${wsPath}/paymentRequests/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            payload.customColumns.map((c) =>
+              resolveChildMeta(`${wsPath}/customColumns/${safeId(c.id)}`)
+            )
+          ),
+        ]);
 
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
@@ -1339,6 +2119,51 @@ export const firestoreRepository = {
           b.set(
             doc(db, wsPath, 'quotes', safeId(q.id)),
             buildQuotePayload(meta.ownerId, q, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      projList.forEach((x, idx) => {
+        const meta = pMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'commercialProjects', safeId(x.id)),
+            buildCommercialProjectPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      poList.forEach((x, idx) => {
+        const meta = poMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'purchaseOrders', safeId(x.id)),
+            buildPurchaseOrderPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      payList.forEach((x, idx) => {
+        const meta = payMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'payments', safeId(x.id)),
+            buildPaymentPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      ocList.forEach((x, idx) => {
+        const meta = ocMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'otherCosts', safeId(x.id)),
+            buildOtherCostPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      prList.forEach((x, idx) => {
+        const meta = prMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'paymentRequests', safeId(x.id)),
+            buildPaymentRequestPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
           )
         );
       });

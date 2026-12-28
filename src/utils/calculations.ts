@@ -369,6 +369,7 @@ export interface StaleRowInfo {
   rowDescription: string;
   resourceType: 'material' | 'labour';
   libraryId: string;
+  libraryCode?: string;
   currentAppliedRate: number;
   latestLibraryRate: number;
   difference: number;
@@ -384,32 +385,45 @@ export function findStaleRows(
   labour: LabourRecord[]
 ): StaleRowInfo[] {
   const matMap = new Map(materials.map((m) => [m.id, m]));
+  const matByCode = new Map(
+    materials.map((m) => [m.materialCode.trim().toLowerCase(), m])
+  );
   const labMap = new Map(labour.map((l) => [l.id, l]));
+  const labByCode = new Map(
+    labour.map((l) => [l.labourCode.trim().toLowerCase(), l])
+  );
   const stale: StaleRowInfo[] = [];
 
   for (const row of analysis.rows) {
-    if (!row.linkedLibraryId) continue;
+    const codeKey = (row.linkedLibraryCode || '').trim().toLowerCase();
+    if (!row.linkedLibraryId && !codeKey) continue;
     if (row.resourceType === 'material') {
-      const m = matMap.get(row.linkedLibraryId);
+      const m =
+        (row.linkedLibraryId ? matMap.get(row.linkedLibraryId) : undefined) ||
+        (codeKey ? matByCode.get(codeKey) : undefined);
       if (m && Math.abs(m.baseRate - row.rate) > 0.0001) {
         stale.push({
           rowId: row.id,
           rowDescription: row.description,
           resourceType: 'material',
           libraryId: m.id,
+          libraryCode: m.materialCode,
           currentAppliedRate: row.rate,
           latestLibraryRate: m.baseRate,
           difference: safeRound(m.baseRate - row.rate, 4),
         });
       }
     } else if (row.resourceType === 'labour') {
-      const l = labMap.get(row.linkedLibraryId);
+      const l =
+        (row.linkedLibraryId ? labMap.get(row.linkedLibraryId) : undefined) ||
+        (codeKey ? labByCode.get(codeKey) : undefined);
       if (l && Math.abs(l.baseRate - row.rate) > 0.0001) {
         stale.push({
           rowId: row.id,
           rowDescription: row.description,
           resourceType: 'labour',
           libraryId: l.id,
+          libraryCode: l.labourCode,
           currentAppliedRate: row.rate,
           latestLibraryRate: l.baseRate,
           difference: safeRound(l.baseRate - row.rate, 4),

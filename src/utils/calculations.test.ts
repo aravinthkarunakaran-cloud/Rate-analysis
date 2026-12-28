@@ -46,11 +46,33 @@ import {
 } from './formatters.ts';
 import { parseBulkAnalysesFromSpreadsheet } from '../services/excelService.ts';
 import { validateBackupPayload } from '../db/database.ts';
+import {
+  buildPaymentRequestLineFromPo,
+  calculatePoValues,
+  computeCommercialDashboard,
+  computePaymentRequestTotals,
+  computePoSnapshot,
+  computeProjectCommercials,
+  detectStalePaymentRequest,
+  getOtherCostApplicableAmount,
+  getPaymentAllocationSum,
+  getPaymentUnallocated,
+  getPoAllocatedPayments,
+  getPoApplicableValue,
+  getPoPriorPendingApprovedRequests,
+  getProjectRevisedValue,
+  isOtherCostIncludedInMargin,
+} from './commercialCalculations.ts';
 import type {
   BomProject,
+  CommercialProject,
   CustomColumnDefinition,
   LabourRecord,
   MaterialRecord,
+  OtherProjectCost,
+  PaymentRecord,
+  PaymentRequestRecord,
+  PurchaseOrder,
   QuoteRecord,
   RateAnalysisRecord,
 } from '../types/index.ts';
@@ -1581,4 +1603,354 @@ assert.equal(mergedQ.customFields.cc_q_tender, true);
 assert.equal(mergedQ.gstAmount, 29700);
 assert.equal(mergedQ.totalValue, 194700);
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, and backup tests passed.');
+// 23. Project Commercial Tracker: revised value, PO GST, allocations, reversals & no double-counting
+const commProj: CommercialProject = {
+  id: 'proj_1',
+  projectCode: 'PRJ-0001',
+  projectName: 'Alpha Office Fit-Out',
+  clientName: 'Alpha Corp',
+  location: 'Bengaluru',
+  projectManager: 'Aravinth',
+  awardedValue: 1000000,
+  approvedVariationValue: 200000,
+  targetBudget: 850000,
+  startDate: '2026-10-01',
+  expectedCompletionDate: '2027-01-31',
+  status: 'Active',
+  remarks: '',
+  customFields: {},
+  createdAt: '2026-10-01T00:00:00.000Z',
+  updatedAt: '2026-10-01T00:00:00.000Z',
+};
+assert.equal(getProjectRevisedValue(commProj), 1200000);
+
+const poVals = calculatePoValues({ valueBeforeGst: 100000, gstRate: 18 });
+assert.equal(poVals.gstAmount, 18000);
+assert.equal(poVals.totalValueInclGst, 118000);
+
+const poA: PurchaseOrder = {
+  id: 'po_a',
+  poNumber: 'PO-0001',
+  poDate: '2026-10-05',
+  projectId: 'proj_1',
+  vendorName: 'Vendor X',
+  description: 'Flooring & Marble',
+  valueBeforeGst: 300000,
+  gstRate: 18,
+  gstAmount: 54000,
+  totalValueInclGst: 354000,
+  adjustmentAmount: 0,
+  requiredPaymentDate: '2026-10-25',
+  status: 'Open',
+  remarks: '',
+  createdAt: '2026-10-05T00:00:00.000Z',
+  updatedAt: '2026-10-05T00:00:00.000Z',
+};
+const poB: PurchaseOrder = {
+  ...poA,
+  id: 'po_b',
+  poNumber: 'PO-0002',
+  description: 'Partitions',
+  valueBeforeGst: 200000,
+  gstAmount: 36000,
+  totalValueInclGst: 236000,
+};
+const poCancelled: PurchaseOrder = {
+  ...poA,
+  id: 'po_c',
+  poNumber: 'PO-0003',
+  status: 'Cancelled',
+  valueBeforeGst: 500000,
+  gstAmount: 90000,
+  totalValueInclGst: 590000,
+};
+assert.equal(getPoApplicableValue(poCancelled, 'incl_gst'), 0);
+assert.equal(getPoApplicableValue(poA, 'excl_gst'), 300000);
+assert.equal(getPoApplicableValue(poA, 'incl_gst'), 354000);
+
+// Posted multi-PO payment + partial unallocated remainder + Draft payment (must NOT reduce outstanding)
+const payMulti: PaymentRecord = {
+  id: 'pay_1',
+  paymentRef: 'PAY-0001',
+  paymentDate: '2026-10-12',
+  projectId: 'proj_1',
+  vendorName: 'Vendor X',
+  description: 'Progress payment',
+  category: 'Material',
+  amount: 200000,
+  method: 'NEFT',
+  transactionRef: 'UTR123',
+  allocations: [
+    { poId: 'po_a', amount: 120000 },
+    { poId: 'po_b', amount: 50000 },
+  ],
+  status: 'Posted',
+  remarks: '',
+  createdAt: '2026-10-12T00:00:00.000Z',
+  updatedAt: '2026-10-12T00:00:00.000Z',
+};
+const payDraft: PaymentRecord = {
+  ...payMulti,
+  id: 'pay_draft',
+  paymentRef: 'PAY-0002',
+  amount: 99999,
+  allocations: [{ poId: 'po_a', amount: 99999 }],
+  status: 'Draft',
+};
+assert.equal(getPaymentAllocationSum(payMulti), 170000);
+assert.equal(getPaymentUnallocated(payMulti), 30000);
+assert.equal(getPoAllocatedPayments('po_a', [payMulti, payDraft]), 120000);
+assert.equal(getPoAllocatedPayments('po_b', [payMulti, payDraft]), 50000);
+
+// Over-allocation check returns negative unallocated
+const payOver: PaymentRecord = {
+  ...payMulti,
+  id: 'pay_over',
+  amount: 100000,
+  allocations: [{ poId: 'po_a', amount: 125000 }],
+};
+assert.equal(getPaymentUnallocated(payOver), -25000);
+
+// Explicit reversal record restores PO outstanding while keeping audit trail
+const payToReverse: PaymentRecord = {
+  ...payMulti,
+  id: 'pay_orig',
+  paymentRef: 'PAY-0003',
+  amount: 40000,
+  allocations: [{ poId: 'po_a', amount: 40000 }],
+  status: 'Posted',
+};
+const payReversal: PaymentRecord = {
+  ...payToReverse,
+  id: 'pay_rev',
+  paymentRef: 'REV-0003',
+  amount: -40000,
+  allocations: [{ poId: 'po_a', amount: -40000 }],
+  reversesPaymentId: 'pay_orig',
+  status: 'Posted',
+};
+assert.equal(getPoAllocatedPayments('po_a', [payMulti, payToReverse, payReversal]), 120000);
+
+// 24. OtherProjectCost inclusion rules (no PO double-counting, exclude Payment Only & Informational)
+const costIncluded: OtherProjectCost = {
+  id: 'c_inc',
+  costRef: 'CST-0001',
+  costDate: '2026-10-15',
+  projectId: 'proj_1',
+  category: 'Transport',
+  description: 'Site shifting',
+  vendorName: 'Logistics Co',
+  amountBeforeGst: 50000,
+  gstAmount: 9000,
+  totalAmount: 59000,
+  entryType: 'Project Cost',
+  includeInMargin: true,
+  remarks: '',
+  createdAt: '2026-10-15T00:00:00.000Z',
+  updatedAt: '2026-10-15T00:00:00.000Z',
+};
+const costPoLinked: OtherProjectCost = {
+  ...costIncluded,
+  id: 'c_po',
+  linkedPoId: 'po_a',
+};
+const costPaymentOnly: OtherProjectCost = {
+  ...costIncluded,
+  id: 'c_pay',
+  entryType: 'Payment Only',
+};
+const costInfo: OtherProjectCost = {
+  ...costIncluded,
+  id: 'c_info',
+  entryType: 'Informational',
+};
+assert.equal(isOtherCostIncludedInMargin(costIncluded), true);
+assert.equal(isOtherCostIncludedInMargin(costPoLinked), false);
+assert.equal(isOtherCostIncludedInMargin(costPaymentOnly), false);
+assert.equal(isOtherCostIncludedInMargin(costInfo), false);
+assert.equal(getOtherCostApplicableAmount(costIncluded, 'excl_gst'), 50000);
+assert.equal(getOtherCostApplicableAmount(costIncluded, 'incl_gst'), 59000);
+
+// 25. Project commercial summary & all 3 margin modes + zero-awarded N/A
+const allCosts = [costIncluded, costPoLinked, costPaymentOnly, costInfo];
+const prLine1 = buildPaymentRequestLineFromPo(poA, [payMulti], [], 'incl_gst', 100000);
+const prTotalsInit = computePaymentRequestTotals([prLine1], false, 0, 'incl_gst');
+const prExisting: PaymentRequestRecord = {
+  id: 'pr_1',
+  requestNumber: 'PRQ-0001',
+  requestDate: '2026-10-20',
+  projectId: 'proj_1',
+  clientName: 'Alpha Corp',
+  vendorName: 'Vendor X',
+  vendorContact: '',
+  requestedBy: 'Aravinth',
+  requiredPaymentDate: '2026-10-28',
+  priority: 'Normal',
+  paymentMethod: 'NEFT',
+  bankDetails: '',
+  gstBasis: 'incl_gst',
+  isAdvance: false,
+  advanceAmount: 0,
+  purpose: 'Progress bill 1',
+  lines: [prLine1],
+  totalPoValueSnapshot: prTotalsInit.totalPoValue,
+  totalPreviousPaymentsSnapshot: prTotalsInit.totalPreviousPayments,
+  totalOutstandingBeforeSnapshot: prTotalsInit.totalOutstandingBefore,
+  totalPriorPendingSnapshot: prTotalsInit.totalPriorPending,
+  totalRequestedAmount: prTotalsInit.totalRequestedAmount,
+  totalProjectedAfterSnapshot: prTotalsInit.totalProjectedAfter,
+  overOutstandingConfirmed: false,
+  status: 'Submitted',
+  preparedBy: 'Aravinth',
+  checkedBy: '',
+  approvedBy: '',
+  remarks: '',
+  history: [],
+  createdAt: '2026-10-20T00:00:00.000Z',
+  updatedAt: '2026-10-20T00:00:00.000Z',
+};
+
+// Payment Request NEVER reduces PO outstanding
+const snapA = computePoSnapshot(poA, [payMulti, payDraft], [prExisting], 'incl_gst');
+assert.equal(snapA.actualPaid, 120000);
+assert.equal(snapA.outstandingAmount, 234000); // 354000 - 120000 (PR 100k NOT subtracted!)
+assert.equal(snapA.priorPendingApprovedRequests, 100000);
+assert.equal(getPoPriorPendingApprovedRequests('po_a', [prExisting]), 100000);
+
+const commSummaryPoPlus = computeProjectCommercials(
+  commProj,
+  [poA, poB, poCancelled],
+  [payMulti, payDraft],
+  allCosts,
+  [prExisting],
+  { marginMode: 'po_plus_additional', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(commSummaryPoPlus.revisedAwardedValue, 1200000);
+assert.equal(commSummaryPoPlus.totalPoValueBeforeGst, 500000);
+assert.equal(commSummaryPoPlus.totalPoValueInclGst, 590000);
+assert.equal(commSummaryPoPlus.totalProjectPaymentsMade, 200000); // single posted payment counted ONCE
+assert.equal(commSummaryPoPlus.totalPaymentsAgainstPos, 170000);
+assert.equal(commSummaryPoPlus.totalOutstandingPoAmount, 420000); // 590000 - 170000
+assert.equal(commSummaryPoPlus.additionalCostsIncluded, 50000);
+assert.equal(commSummaryPoPlus.estimatedProjectCost, 550000); // 500k excl GST + 50k site shifting
+assert.equal(commSummaryPoPlus.estimatedProjectProfit, 650000); // 1.2M - 550k (NEVER 1.2M - 200k cash!)
+assert.equal(commSummaryPoPlus.estimatedMarginPercent, 54.17);
+
+const commSummaryPoOnly = computeProjectCommercials(
+  commProj,
+  [poA, poB],
+  [payMulti],
+  allCosts,
+  [prExisting],
+  { marginMode: 'po_only', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(commSummaryPoOnly.estimatedProjectCost, 500000);
+assert.equal(commSummaryPoOnly.estimatedProjectProfit, 700000);
+
+const commSummaryBudget = computeProjectCommercials(
+  commProj,
+  [poA, poB],
+  [payMulti],
+  allCosts,
+  [prExisting],
+  { marginMode: 'budget_based', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(commSummaryBudget.estimatedProjectCost, 850000);
+assert.equal(commSummaryBudget.estimatedProjectProfit, 350000);
+
+// Zero awarded value -> margin % is null (N/A)
+const zeroProj: CommercialProject = { ...commProj, id: 'proj_0', awardedValue: 0, approvedVariationValue: 0 };
+const zeroSummary = computeProjectCommercials(zeroProj, [], [], [], []);
+assert.equal(zeroSummary.estimatedMarginPercent, null);
+
+// 26. Multi-PO & advance Payment Requests + stale PR detection
+const lineA = buildPaymentRequestLineFromPo(poA, [payMulti], [prExisting], 'incl_gst', 150000);
+const lineB = buildPaymentRequestLineFromPo(poB, [payMulti], [prExisting], 'incl_gst', 250000); // > 186k outstanding
+const prTotals = computePaymentRequestTotals([lineA, lineB], false, 0, 'incl_gst');
+assert.equal(prTotals.totalPoValue, 590000);
+assert.equal(prTotals.totalPreviousPayments, 170000);
+assert.equal(prTotals.totalOutstandingBefore, 420000);
+assert.equal(prTotals.totalPriorPending, 100000);
+assert.equal(prTotals.totalRequestedAmount, 400000);
+assert.equal(prTotals.totalProjectedAfter, 20000);
+assert.equal(prTotals.hasOverOutstandingLine, true);
+
+const advTotals = computePaymentRequestTotals([], true, 75000, 'incl_gst');
+assert.equal(advTotals.totalRequestedAmount, 75000);
+assert.equal(advTotals.totalPoValue, 0);
+
+// Stale PR detection after new posted payment
+const payLater: PaymentRecord = {
+  ...payMulti,
+  id: 'pay_later',
+  paymentRef: 'PAY-0009',
+  amount: 50000,
+  allocations: [{ poId: 'po_a', amount: 50000 }],
+};
+const staleCheck = detectStalePaymentRequest(prExisting, [poA, poB], [payMulti, payLater], [prExisting]);
+assert.equal(staleCheck.isStale, true);
+assert.equal(staleCheck.diffs.length, 1);
+assert.equal(staleCheck.diffs[0].savedPaid, 120000);
+assert.equal(staleCheck.diffs[0].livePaid, 170000);
+
+// 27. Dashboard aggregation counts each Posted payment strictly once
+const dashComm = computeCommercialDashboard(
+  {
+    projects: [commProj],
+    purchaseOrders: [poA, poB, poCancelled],
+    payments: [payMulti, payDraft],
+    otherCosts: allCosts,
+    paymentRequests: [prExisting],
+  },
+  {},
+  { marginMode: 'po_plus_additional', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(dashComm.totalPaymentsMade, 200000);
+assert.equal(dashComm.totalOutstandingPoAmount, 420000);
+assert.equal(dashComm.totalEstimatedProjectCost, 550000);
+assert.equal(dashComm.totalEstimatedProjectProfit, 650000);
+assert.equal(dashComm.totalActiveProjects, 1);
+assert.equal(dashComm.paymentRequestsPending, 1);
+
+// 28. Backward-compatible JSON backup validation includes commercial tracker arrays
+const legacyNoComm = validateBackupPayload({
+  materials: [],
+  labour: [],
+  analyses: [],
+  customColumns: [],
+  settings: {},
+});
+assert.equal(legacyNoComm.valid, true);
+assert.deepEqual(legacyNoComm.payload?.commercialProjects, []);
+assert.deepEqual(legacyNoComm.payload?.purchaseOrders, []);
+assert.deepEqual(legacyNoComm.payload?.payments, []);
+assert.deepEqual(legacyNoComm.payload?.otherCosts, []);
+assert.deepEqual(legacyNoComm.payload?.paymentRequests, []);
+
+// 29. findStaleRows detects code-linked rows (even without linkedLibraryId) and includes libraryCode
+const codeLinkedRa: RateAnalysisRecord = {
+  ...sampleRa,
+  id: 'ra_code_stale',
+  rows: [
+    {
+      id: 'rc_mat',
+      resourceType: 'material',
+      linkedLibraryCode: 'mat-0001', // lowercase code match, no linkedLibraryId
+      description: 'Gypsum Board',
+      specification: '',
+      unit: 'Sft',
+      quantity: 2,
+      rate: 18,
+      customFields: {},
+    },
+  ],
+};
+const codeStale = findStaleRows(codeLinkedRa, matLib, labLib);
+assert.equal(codeStale.length, 1);
+assert.equal(codeStale[0].libraryId, 'm1');
+assert.equal(codeStale[0].libraryCode, 'MAT-0001');
+assert.equal(codeStale[0].currentAppliedRate, 18);
+assert.equal(codeStale[0].latestLibraryRate, 25);
+assert.equal(codeStale[0].difference, 7);
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, and backup tests passed.');

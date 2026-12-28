@@ -437,6 +437,16 @@ export function mergeSettings(
       local.defaultQuoteGstRate,
       remote.defaultQuoteGstRate
     ),
+    defaultCommercialCostBasis: mergeScalar(
+      base.defaultCommercialCostBasis,
+      local.defaultCommercialCostBasis,
+      remote.defaultCommercialCostBasis
+    ),
+    defaultPaymentRequestBasis: mergeScalar(
+      base.defaultPaymentRequestBasis,
+      local.defaultPaymentRequestBasis,
+      remote.defaultPaymentRequestBasis
+    ),
     lastBackupAt: mergeScalar(base.lastBackupAt, local.lastBackupAt, remote.lastBackupAt),
     hasSeededSampleData: local.hasSeededSampleData || remote.hasSeededSampleData,
   };

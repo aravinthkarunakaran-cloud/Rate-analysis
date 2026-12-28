@@ -1,0 +1,263 @@
+import React, { useMemo, useState } from 'react';
+import { Info, Plus, RotateCcw } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode } from '../../types';
+import {
+  computeCommercialDashboard,
+  GST_BASIS_OPTIONS,
+  MARGIN_MODE_OPTIONS,
+  PROJECT_STATUSES,
+} from '../../utils/commercialCalculations';
+import { formatCurrency } from '../../utils/formatters';
+import { CommercialCharts } from '../ui/CommercialCharts';
+import { PaymentRequestModal } from '../ui/PaymentRequestModal';
+
+export const CommercialDashboardView: React.FC = () => {
+  const {
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
+    settings,
+    setRoute,
+  } = useApp();
+
+  const [projectFilter, setProjectFilter] = useState<string>('All');
+  const [vendorFilter, setVendorFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<CommercialProjectStatus | 'All'>('All');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [marginMode, setMarginMode] = useState<MarginBasisMode>('po_plus_additional');
+  const [costBasis, setCostBasis] = useState<GstCostBasis>(
+    settings.defaultCommercialCostBasis || 'excl_gst'
+  );
+  const [prModalOpen, setPrModalOpen] = useState(false);
+
+  const vendorOptions = useMemo(() => {
+    const s = new Set<string>();
+    purchaseOrders.forEach((p) => { if (p.vendorName.trim()) s.add(p.vendorName.trim()); });
+    payments.forEach((p) => { if (p.vendorName.trim()) s.add(p.vendorName.trim()); });
+    return Array.from(s).sort();
+  }, [purchaseOrders, payments]);
+
+  const metrics = useMemo(
+    () =>
+      computeCommercialDashboard(
+        { projects: commercialProjects, purchaseOrders, payments, otherCosts, paymentRequests },
+        { projectId: projectFilter, vendorName: vendorFilter, status: statusFilter, dateFrom, dateTo },
+        {
+          marginMode,
+          defaultCostBasis: costBasis,
+          outstandingBasis: settings.defaultPaymentRequestBasis || 'incl_gst',
+        }
+      ),
+    [
+      commercialProjects,
+      purchaseOrders,
+      payments,
+      otherCosts,
+      paymentRequests,
+      projectFilter,
+      vendorFilter,
+      statusFilter,
+      dateFrom,
+      dateTo,
+      marginMode,
+      costBasis,
+      settings.defaultPaymentRequestBasis,
+    ]
+  );
+
+  const resetFilters = () => {
+    setProjectFilter('All');
+    setVendorFilter('All');
+    setStatusFilter('All');
+    setDateFrom('');
+    setDateTo('');
+  };
+
+  const kpis: Array<{ label: string; value: string; hint?: string; tone?: string; onClick?: () => void }> = [
+    { label: 'Active Projects', value: String(metrics.totalActiveProjects), hint: `of ${metrics.totalProjects} total`, onClick: () => setRoute('comm_projects') },
+    { label: 'Total Awarded Value', value: formatCurrency(metrics.totalAwardedValue, settings), onClick: () => setRoute('comm_projects') },
+    { label: 'Revised Awarded Value', value: formatCurrency(metrics.totalRevisedAwardedValue, settings), hint: 'Awarded + Approved Var.', onClick: () => setRoute('comm_projects') },
+    { label: 'PO Value (Before GST)', value: formatCurrency(metrics.totalPoValueBeforeGst, settings), onClick: () => setRoute('comm_pos') },
+    { label: 'PO Value (Incl. GST)', value: formatCurrency(metrics.totalPoValueInclGst, settings), onClick: () => setRoute('comm_pos') },
+    { label: 'Actual Payments Made', value: formatCurrency(metrics.totalPaymentsMade, settings), hint: 'Posted manual entries', tone: 'text-emerald-700', onClick: () => setRoute('comm_payments') },
+    { label: 'Outstanding PO Amount', value: formatCurrency(metrics.totalOutstandingPoAmount, settings), hint: `Basis: ${settings.defaultPaymentRequestBasis === 'excl_gst' ? 'Excl. GST' : 'Incl. GST'}`, tone: 'text-amber-700', onClick: () => setRoute('comm_outstanding') },
+    { label: 'Other Project Costs', value: formatCurrency(metrics.totalAdditionalProjectCosts, settings), hint: 'Included non-PO costs', onClick: () => setRoute('comm_costs') },
+    { label: 'Estimated Project Cost', value: formatCurrency(metrics.totalEstimatedProjectCost, settings), hint: `Mode: ${marginMode}` },
+    {
+      label: 'Estimated Project Profit',
+      value: formatCurrency(metrics.totalEstimatedProjectProfit, settings),
+      tone: metrics.totalEstimatedProjectProfit < 0 ? 'text-red-700' : 'text-emerald-700',
+    },
+    {
+      label: 'Estimated Margin %',
+      value:
+        metrics.overallEstimatedMarginPercent !== null
+          ? `${metrics.overallEstimatedMarginPercent.toFixed(2)}%`
+          : 'N/A',
+      hint: metrics.totalRevisedAwardedValue <= 0 ? 'Revised awarded is 0' : 'Estimated',
+      tone:
+        metrics.overallEstimatedMarginPercent !== null && metrics.overallEstimatedMarginPercent < 0
+          ? 'text-red-700'
+          : 'text-teal-700',
+    },
+    {
+      label: 'Projects Over Budget',
+      value: String(metrics.projectsOverBudget),
+      tone: metrics.projectsOverBudget > 0 ? 'text-red-700' : 'text-slate-900',
+      onClick: () => setRoute('comm_projects'),
+    },
+    {
+      label: 'Pending Payment Requests',
+      value: String(metrics.paymentRequestsPending),
+      hint: 'Draft / Submitted / Approved',
+      onClick: () => setRoute('comm_payment_requests'),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Project Commercial Dashboard</h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Track awarded values, purchase orders, actual payments, outstanding balances, and estimated project margins.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRoute('comm_projects')}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            + Add Project
+          </button>
+          <button
+            type="button"
+            onClick={() => setPrModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+          >
+            <Plus className="h-3.5 w-3.5" /> Create Payment Request
+          </button>
+        </div>
+      </div>
+
+      {/* Disclaimer */}
+      <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <span>
+          <strong>Manual Tracker & Estimated Margin Notice:</strong> Figures are calculated from manually entered records. Actual Payments count only <strong>Posted</strong> entries in the Payment Register. Payment Requests are approval documents and never reduce PO balances.
+        </span>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
+        <select
+          value={projectFilter}
+          onChange={(e) => setProjectFilter(e.target.value)}
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value="All">All Projects</option>
+          {commercialProjects.map((p) => (
+            <option key={p.id} value={p.id}>{p.projectCode} · {p.projectName}</option>
+          ))}
+        </select>
+        <select
+          value={vendorFilter}
+          onChange={(e) => setVendorFilter(e.target.value)}
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value="All">All Vendors</option>
+          {vendorOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as CommercialProjectStatus | 'All')}
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+        >
+          <option value="All">All Statuses</option>
+          {PROJECT_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
+        </select>
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(e) => setDateFrom(e.target.value)}
+          className="rounded border border-slate-300 px-2 py-1.5 text-xs"
+          title="From date"
+        />
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(e) => setDateTo(e.target.value)}
+          className="rounded border border-slate-300 px-2 py-1.5 text-xs"
+          title="To date"
+        />
+        <select
+          value={marginMode}
+          onChange={(e) => setMarginMode(e.target.value as MarginBasisMode)}
+          className="rounded border border-teal-300 bg-teal-50/40 px-2 py-1.5 text-xs font-medium text-teal-900"
+          title="Margin Calculation Basis"
+        >
+          {MARGIN_MODE_OPTIONS.map((m) => (
+            <option key={m.value} value={m.value}>{m.label}</option>
+          ))}
+        </select>
+        <select
+          value={costBasis}
+          onChange={(e) => setCostBasis(e.target.value as GstCostBasis)}
+          className="rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
+          title="Default Cost GST Basis"
+        >
+          {GST_BASIS_OPTIONS.map((g) => (
+            <option key={g.value} value={g.value}>{g.label}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={resetFilters}
+          className="inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+        >
+          <RotateCcw className="h-3 w-3" /> Reset
+        </button>
+      </div>
+
+      {/* 13 KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+        {kpis.map((k) => (
+          <button
+            key={k.label}
+            type="button"
+            onClick={k.onClick}
+            className={`rounded-lg border border-slate-200 bg-white p-3.5 text-left transition-colors ${
+              k.onClick ? 'cursor-pointer hover:border-teal-600 hover:bg-teal-50/20' : 'cursor-default'
+            }`}
+          >
+            <div className="text-[11px] font-medium text-slate-500">{k.label}</div>
+            <div className={`mt-1 text-base font-bold tabular-nums ${k.tone || 'text-slate-900'}`}>
+              {k.value}
+            </div>
+            {k.hint && <div className="mt-0.5 text-[10px] text-slate-400">{k.hint}</div>}
+          </button>
+        ))}
+      </div>
+
+      {/* 7 Charts */}
+      <CommercialCharts
+        metrics={metrics}
+        settings={settings}
+        onSelectProject={(id) => setRoute('comm_projects', id)}
+        onSelectVendor={(v) => setVendorFilter(v)}
+        onSelectPrStatus={() => setRoute('comm_payment_requests')}
+      />
+
+      <PaymentRequestModal
+        open={prModalOpen}
+        onClose={() => setPrModalOpen(false)}
+      />
+    </div>
+  );
+};

@@ -11,7 +11,7 @@ export type CustomColumnDataType =
   | 'dropdown'
   | 'checkbox';
 
-export type CustomColumnScope = 'material' | 'labour' | 'analysis' | 'quote';
+export type CustomColumnScope = 'material' | 'labour' | 'analysis' | 'quote' | 'project';
 
 export type CustomColumnCalcRule =
   | 'informational'
@@ -165,6 +165,8 @@ export interface AppSettings {
   includeSignatureBlock: boolean;
   signatureLabels: [string, string, string];
   defaultQuoteGstRate?: number;
+  defaultCommercialCostBasis?: GstCostBasis; // Project margin GST basis (defaults to excl_gst)
+  defaultPaymentRequestBasis?: GstCostBasis; // Payment request GST basis (defaults to incl_gst)
   lastBackupAt?: string;
   hasSeededSampleData?: boolean;
 }
@@ -244,6 +246,11 @@ export interface BackupPayload {
   labour: LabourRecord[];
   analyses: RateAnalysisRecord[];
   quotes?: QuoteRecord[];
+  commercialProjects?: CommercialProject[];
+  purchaseOrders?: PurchaseOrder[];
+  payments?: PaymentRecord[];
+  otherCosts?: OtherProjectCost[];
+  paymentRequests?: PaymentRequestRecord[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
 }
@@ -257,6 +264,14 @@ export type NavRoute =
   | 'carpentry'
   | 'materials'
   | 'labour'
+  | 'comm_dashboard'
+  | 'comm_projects'
+  | 'comm_pos'
+  | 'comm_payments'
+  | 'comm_costs'
+  | 'comm_outstanding'
+  | 'comm_payment_requests'
+  | 'comm_reports'
   | 'settings';
 
 export interface BomLineItem {
@@ -285,3 +300,205 @@ export interface BomProject {
   items: BomLineItem[];
   updatedAt: string;
 }
+
+// --- Project Commercial Tracker & Payment Request Module ---
+
+export type GstCostBasis = 'excl_gst' | 'incl_gst';
+
+export type MarginBasisMode = 'po_only' | 'po_plus_additional' | 'budget_based';
+
+export type CommercialProjectStatus = 'Active' | 'On Hold' | 'Completed';
+
+export interface CommercialProject {
+  id: string; // Stable internal ID
+  projectCode: string; // Auto-generated unique ID, e.g. PRJ-0001
+  projectName: string;
+  clientName: string;
+  location: string;
+  projectManager: string;
+  awardedValue: number; // INR
+  approvedVariationValue: number; // INR (only approved variations)
+  targetBudget: number; // INR (Target Budget / Estimated Project Cost)
+  startDate: string; // YYYY-MM-DD
+  expectedCompletionDate: string; // YYYY-MM-DD
+  status: CommercialProjectStatus;
+  costBasisOverride?: GstCostBasis; // Optional per-project GST recoverability override
+  remarks: string;
+  customFields: Record<string, QuoteCustomFieldValue>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PurchaseOrderStatus =
+  | 'Open'
+  | 'Partially Paid'
+  | 'Fully Paid'
+  | 'Closed'
+  | 'Cancelled';
+
+export interface PurchaseOrder {
+  id: string; // Stable internal ID
+  poNumber: string; // User-facing PO Number
+  poDate: string; // YYYY-MM-DD
+  projectId: string; // References CommercialProject.id
+  vendorName: string;
+  vendorContact?: string;
+  description: string;
+  valueBeforeGst: number;
+  gstRate: number; // Percentage 0–100
+  gstAmount: number;
+  totalValueInclGst: number;
+  adjustmentAmount: number; // Approved positive or negative adjustment to payable value
+  requiredPaymentDate: string; // YYYY-MM-DD
+  status: PurchaseOrderStatus; // Manual/derived status; Cancelled excludes from active totals
+  remarks: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentCategory =
+  | 'Material'
+  | 'Labour'
+  | 'Subcontract'
+  | 'Transport'
+  | 'Site Expense'
+  | 'Other';
+
+export type PaymentMethod =
+  | 'Bank Transfer'
+  | 'NEFT'
+  | 'RTGS'
+  | 'IMPS'
+  | 'Cheque'
+  | 'Cash'
+  | 'Other';
+
+export type PaymentRecordStatus = 'Draft' | 'Posted' | 'Reversed';
+
+export interface PaymentAllocation {
+  poId: string; // References PurchaseOrder.id
+  amount: number; // Positive INR allocated to this PO
+}
+
+export interface PaymentRecord {
+  id: string; // Stable internal ID
+  paymentRef: string; // Auto-generated Payment ID / Voucher Number, e.g. PAY-0001
+  paymentDate: string; // YYYY-MM-DD
+  projectId: string; // References CommercialProject.id
+  vendorName: string;
+  description: string;
+  category: PaymentCategory;
+  amount: number; // Actual INR paid (or negative for explicit reversal)
+  method: PaymentMethod;
+  transactionRef: string; // UTR / Cheque No
+  status: PaymentRecordStatus; // Only Posted counts toward actual payments/outstanding
+  reversesPaymentId?: string; // If this is a reversal/correction of a posted payment
+  allocations: PaymentAllocation[]; // Explicit PO allocations (never auto-allocated)
+  allowOverAllocation?: boolean; // Explicit authorized exception flag
+  remarks: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OtherCostCategory =
+  | 'Labour'
+  | 'Transport'
+  | 'Equipment'
+  | 'Site Expenses'
+  | 'Design'
+  | 'Subcontract'
+  | 'Other';
+
+export type OtherCostEntryType = 'Project Cost' | 'Payment Only' | 'Informational';
+
+export interface OtherProjectCost {
+  id: string; // Stable internal ID
+  costRef: string; // Auto-generated / user reference, e.g. CST-0001
+  costDate: string; // YYYY-MM-DD
+  projectId: string; // References CommercialProject.id
+  category: OtherCostCategory;
+  description: string;
+  vendorName: string;
+  amountBeforeGst: number;
+  gstAmount: number;
+  totalAmount: number;
+  includeInMargin: boolean; // Explicit Yes/No toggle
+  entryType: OtherCostEntryType; // Only 'Project Cost' with includeInMargin=true enters margin
+  linkedPoId?: string; // If already represented in a PO, link it so it is never double-counted
+  remarks: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentRequestStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Approved'
+  | 'Rejected'
+  | 'Paid'
+  | 'Cancelled';
+
+export type PaymentPriority = 'Normal' | 'Urgent';
+
+export interface PaymentRequestLine {
+  poId: string; // References PurchaseOrder.id
+  poNumber: string;
+  poDate: string;
+  description: string;
+  valueBeforeGst: number;
+  gstAmount: number;
+  totalValueInclGst: number;
+  adjustmentAmount: number;
+  previousPayments: number; // Snapshot of actual posted payments allocated to this PO
+  currentOutstanding: number; // Snapshot of applicable PO value - previousPayments
+  priorPendingApprovedRequests: number; // Informational only (never subtracted from outstanding)
+  requestedAmount: number; // Amount requested in this payment request
+  projectedOutstandingAfter: number; // currentOutstanding - requestedAmount (projected if paid)
+  remarks: string;
+}
+
+export interface PaymentRequestHistoryEntry {
+  id: string;
+  savedAt: string;
+  note: string;
+  totalRequestedAmount: number;
+  totalOutstandingBefore: number;
+  totalPreviousPayments: number;
+  linesSnapshot: PaymentRequestLine[];
+}
+
+export interface PaymentRequestRecord {
+  id: string; // Stable internal ID
+  requestNumber: string; // Auto-generated unique number, e.g. PRQ-0001
+  requestDate: string; // YYYY-MM-DD
+  projectId: string; // References CommercialProject.id
+  clientName: string;
+  vendorName: string;
+  vendorContact: string;
+  requestedBy: string;
+  requiredPaymentDate: string; // YYYY-MM-DD
+  priority: PaymentPriority;
+  paymentMethod: Exclude<PaymentMethod, 'Cash'>;
+  bankDetails: string;
+  purpose: string;
+  remarks: string;
+  preparedBy: string;
+  checkedBy: string;
+  approvedBy: string;
+  status: PaymentRequestStatus; // Document workflow only — NEVER creates actual payments!
+  isAdvance: boolean; // True for Advance Payment Requests (kept separate from PO outstanding)
+  advanceAmount: number;
+  gstBasis: GstCostBasis; // 'incl_gst' default for vendor payables
+  lines: PaymentRequestLine[];
+  totalPoValueSnapshot: number;
+  totalPreviousPaymentsSnapshot: number;
+  totalOutstandingBeforeSnapshot: number;
+  totalPriorPendingSnapshot: number;
+  totalRequestedAmount: number;
+  totalProjectedAfterSnapshot: number;
+  overOutstandingConfirmed: boolean;
+  history: PaymentRequestHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+

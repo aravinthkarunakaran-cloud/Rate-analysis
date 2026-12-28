@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
 import {
   Briefcase,
+  Building2,
   Calculator,
   ClipboardList,
   Cloud,
   CloudOff,
+  FileBarChart2,
+  FileCheck2,
   FilePlus2,
+  FileSpreadsheet,
   HardHat,
+  IndianRupee,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -14,8 +19,11 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
+  Receipt,
   Ruler,
+  Scale,
   Settings,
+  Wallet,
   X,
 } from 'lucide-react';
 import { NavRoute } from './types';
@@ -29,6 +37,14 @@ import { CarpentryCalculatorView } from './components/views/CarpentryCalculatorV
 import { MaterialLibraryView } from './components/views/MaterialLibraryView';
 import { LabourLibraryView } from './components/views/LabourLibraryView';
 import { SettingsView } from './components/views/SettingsView';
+import { CommercialDashboardView } from './components/views/CommercialDashboardView';
+import { ProjectRegisterView } from './components/views/ProjectRegisterView';
+import { PoRegisterView } from './components/views/PoRegisterView';
+import { PaymentRegisterView } from './components/views/PaymentRegisterView';
+import { OtherCostsView } from './components/views/OtherCostsView';
+import { OutstandingSummaryView } from './components/views/OutstandingSummaryView';
+import { PaymentRequestRegisterView } from './components/views/PaymentRequestRegisterView';
+import { CommercialReportsView } from './components/views/CommercialReportsView';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { GoogleSignInButton } from './components/ui/GoogleSignInButton';
 
@@ -41,6 +57,20 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ElementType }>
   { id: 'carpentry', label: 'Carpentry Calculator', icon: Ruler },
   { id: 'materials', label: 'Material Library', icon: Package },
   { id: 'labour', label: 'Labour Library', icon: HardHat },
+];
+
+const COMMERCIAL_NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ElementType }> = [
+  { id: 'comm_dashboard', label: 'Commercial Dashboard', icon: IndianRupee },
+  { id: 'comm_projects', label: 'Project Register', icon: Building2 },
+  { id: 'comm_pos', label: 'PO Register', icon: FileSpreadsheet },
+  { id: 'comm_payments', label: 'Payment Register', icon: Wallet },
+  { id: 'comm_costs', label: 'Other Project Costs', icon: Receipt },
+  { id: 'comm_outstanding', label: 'Outstanding Summary', icon: Scale },
+  { id: 'comm_payment_requests', label: 'Payment Requests', icon: FileCheck2 },
+  { id: 'comm_reports', label: 'Reports & Export', icon: FileBarChart2 },
+];
+
+const SYSTEM_NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ElementType }> = [
   { id: 'settings', label: 'Settings & Data', icon: Settings },
 ];
 
@@ -55,6 +85,11 @@ export default function App() {
     materials,
     labour,
     quotes,
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
     cloudUser,
     isSigningIn,
     workspaceMeta,
@@ -90,6 +125,13 @@ export default function App() {
     if (id === 'register') return analyses.length;
     if (id === 'materials') return materials.length;
     if (id === 'labour') return labour.length;
+    if (id === 'comm_projects') return commercialProjects.length;
+    if (id === 'comm_pos') return purchaseOrders.filter((p) => p.status !== 'Cancelled').length;
+    if (id === 'comm_payments') return payments.filter((p) => p.status === 'Posted' && !p.reversesPaymentId).length;
+    if (id === 'comm_costs') return otherCosts.length;
+    if (id === 'comm_payment_requests') {
+      return paymentRequests.filter((r) => r.status === 'Submitted' || r.status === 'Approved').length;
+    }
     return null;
   };
 
@@ -111,6 +153,22 @@ export default function App() {
         return <MaterialLibraryView />;
       case 'labour':
         return <LabourLibraryView />;
+      case 'comm_dashboard':
+        return <CommercialDashboardView />;
+      case 'comm_projects':
+        return <ProjectRegisterView />;
+      case 'comm_pos':
+        return <PoRegisterView />;
+      case 'comm_payments':
+        return <PaymentRegisterView />;
+      case 'comm_costs':
+        return <OtherCostsView />;
+      case 'comm_outstanding':
+        return <OutstandingSummaryView />;
+      case 'comm_payment_requests':
+        return <PaymentRequestRegisterView />;
+      case 'comm_reports':
+        return <CommercialReportsView />;
       case 'settings':
         return <SettingsView />;
     }
@@ -182,37 +240,102 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-3" aria-label="Main navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = route === item.id;
-            const count = countFor(item.id);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setRoute(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-left text-xs font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {count !== null && (
-                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    {count}
+        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Main navigation">
+          <div className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = route === item.id;
+              const count = countFor(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setRoute(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
                   </span>
-                )}
-              </button>
-            );
-          })}
+                  {count !== null && (
+                    <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1 border-t border-slate-800 pt-3">
+            <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Commercial Tracker
+            </div>
+            {COMMERCIAL_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = route === item.id;
+              const count = countFor(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setRoute(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {count !== null && (
+                    <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1 border-t border-slate-800 pt-3">
+            {SYSTEM_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = route === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setRoute(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-400' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
         <div className="space-y-3 border-t border-slate-800 px-4 py-3.5 text-[11px] text-slate-400">

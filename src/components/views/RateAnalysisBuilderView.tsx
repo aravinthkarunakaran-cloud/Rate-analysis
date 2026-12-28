@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   Briefcase,
   Columns3,
@@ -197,6 +198,12 @@ export const RateAnalysisBuilderView: React.FC = () => {
   saveAnalysisRef.current = saveAnalysis;
 
   const [pickerType, setPickerType] = useState<'material' | 'labour' | null>(null);
+  const [swapTarget, setSwapTarget] = useState<{
+    rowId: string;
+    type: 'material' | 'labour';
+    currentLinkedId?: string;
+    description: string;
+  } | null>(null);
   const [addNewType, setAddNewType] = useState<'material' | 'labour' | null>(null);
   const [showCols, setShowCols] = useState(false);
   const [showRevisions, setShowRevisions] = useState(false);
@@ -391,6 +398,67 @@ export const RateAnalysisBuilderView: React.FC = () => {
       customFields: {},
     };
     updateDraft((prev) => ({ ...prev, rows: [...prev.rows, newRow] }), true);
+  };
+
+  const replaceRowWithMaterial = (rowId: string, mat: MaterialRecord) => {
+    const wastage = getMaterialDefaultWastage(mat, customColumns) ?? DEFAULT_MATERIAL_WASTAGE_PCT;
+    const wastageColId = getAnalysisWastageColId(customColumns);
+    const makeColId = getAnalysisMakeColId(customColumns);
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) => {
+          if (r.id !== rowId) return r;
+          const nextCustomFields: Record<string, string | number> = {
+            ...(r.customFields || {}),
+            [wastageColId]: wastage,
+          };
+          if (makeColId) nextCustomFields[makeColId] = mat.brand || '';
+          return {
+            ...r,
+            resourceType: 'material',
+            linkedLibraryId: mat.id,
+            linkedLibraryCode: mat.materialCode,
+            description: mat.name,
+            specification: mat.specification,
+            brand: mat.brand || '',
+            unit: mat.unit,
+            rate: mat.baseRate,
+            libraryRateAtLink: mat.baseRate,
+            gstPercent: mat.gstPercent,
+            customFields: nextCustomFields,
+          };
+        }),
+      }),
+      true
+    );
+    pushToast(`Swapped row to "${mat.name}" (${mat.materialCode}).`);
+  };
+
+  const replaceRowWithLabour = (rowId: string, lab: LabourRecord) => {
+    updateDraft(
+      (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.id === rowId
+            ? {
+                ...r,
+                resourceType: 'labour',
+                linkedLibraryId: lab.id,
+                linkedLibraryCode: lab.labourCode,
+                description: lab.description,
+                specification: `${lab.trade} (${lab.rateBasis})`,
+                brand: '',
+                unit: lab.unit,
+                rate: lab.baseRate,
+                libraryRateAtLink: lab.baseRate,
+              }
+            : r
+        ),
+      }),
+      true
+    );
+    pushToast(`Swapped row to "${lab.description}" (${lab.labourCode}).`);
   };
 
   const addManualRow = (type: ResourceType) => {
@@ -978,7 +1046,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
                     <th className="w-32 px-3 py-2.5 text-right font-semibold">
                       Amount ({settings.currencySymbol})
                     </th>
-                    <th className="w-20 px-2 py-2.5 text-right font-semibold">Actions</th>
+                    <th className="w-28 px-2 py-2.5 text-right font-semibold">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1018,11 +1086,28 @@ export const RateAnalysisBuilderView: React.FC = () => {
                             placeholder="Resource name"
                             className="w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-900 focus:border-teal-700 focus:outline-none"
                           />
-                          {cr.row.linkedLibraryCode && (
-                            <div className="mt-0.5 text-[10px] font-mono text-slate-400">
-                              Linked: {cr.row.linkedLibraryCode}
-                            </div>
-                          )}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px]">
+                            {cr.row.linkedLibraryCode && (
+                              <span className="font-mono text-slate-400">
+                                Linked: {cr.row.linkedLibraryCode}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSwapTarget({
+                                  rowId: cr.row.id,
+                                  type: cr.row.resourceType === 'labour' ? 'labour' : 'material',
+                                  currentLinkedId: cr.row.linkedLibraryId,
+                                  description: cr.row.description || `Row ${idx + 1}`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 font-medium text-teal-700 hover:underline"
+                            >
+                              <ArrowLeftRight className="h-2.5 w-2.5" />
+                              {cr.row.linkedLibraryId ? 'Swap' : 'Link'} {cr.row.resourceType === 'labour' ? 'labour' : 'material'}
+                            </button>
+                          </div>
                         </td>
                         <td className="px-2 py-2">
                           <input
@@ -1166,6 +1251,21 @@ export const RateAnalysisBuilderView: React.FC = () => {
                         <td className="px-2 py-2 text-right whitespace-nowrap">
                           <button
                             type="button"
+                            onClick={() =>
+                              setSwapTarget({
+                                rowId: cr.row.id,
+                                type: cr.row.resourceType === 'labour' ? 'labour' : 'material',
+                                currentLinkedId: cr.row.linkedLibraryId,
+                                description: cr.row.description || `Row ${idx + 1}`,
+                              })
+                            }
+                            title={`Swap ${cr.row.resourceType === 'labour' ? 'labour' : 'material'} from library`}
+                            className="rounded p-1 text-slate-500 hover:bg-teal-50 hover:text-teal-700"
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => duplicateRow(cr.row.id)}
                             title="Duplicate row"
                             className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -1199,6 +1299,22 @@ export const RateAnalysisBuilderView: React.FC = () => {
                         #{idx + 1} · {cr.row.resourceType.toUpperCase()}
                       </span>
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSwapTarget({
+                              rowId: cr.row.id,
+                              type: cr.row.resourceType === 'labour' ? 'labour' : 'material',
+                              currentLinkedId: cr.row.linkedLibraryId,
+                              description: cr.row.description || `Row ${idx + 1}`,
+                            })
+                          }
+                          title={`Swap ${cr.row.resourceType === 'labour' ? 'labour' : 'material'}`}
+                          className="inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                          Swap
+                        </button>
                         <button
                           type="button"
                           onClick={() => duplicateRow(cr.row.id)}
@@ -1519,26 +1635,74 @@ export const RateAnalysisBuilderView: React.FC = () => {
 
       {/* Modals */}
       <ResourcePickerModal
-        open={pickerType !== null}
-        onClose={() => setPickerType(null)}
-        type={pickerType || 'material'}
-        onSelectMaterial={addMaterialRow}
-        onSelectLabour={addLabourRow}
-        onCreateNew={() => setAddNewType(pickerType || 'material')}
+        open={pickerType !== null || swapTarget !== null}
+        onClose={() => {
+          setPickerType(null);
+          setSwapTarget(null);
+        }}
+        type={swapTarget?.type || pickerType || 'material'}
+        titleOverride={
+          swapTarget
+            ? `Swap ${swapTarget.type === 'labour' ? 'Labour' : 'Material'} in Line`
+            : undefined
+        }
+        subtitleOverride={
+          swapTarget
+            ? `Replacing "${swapTarget.description}". Quantity and row position are preserved; price, spec, make, unit, and wastage update from the selected item.`
+            : undefined
+        }
+        actionLabel={swapTarget ? 'Swap' : 'Select'}
+        currentLinkedId={swapTarget?.currentLinkedId}
+        onSelectMaterial={(mat) => {
+          if (swapTarget) replaceRowWithMaterial(swapTarget.rowId, mat);
+          else addMaterialRow(mat);
+          setSwapTarget(null);
+        }}
+        onSelectLabour={(lab) => {
+          if (swapTarget) replaceRowWithLabour(swapTarget.rowId, lab);
+          else addLabourRow(lab);
+          setSwapTarget(null);
+        }}
+        onCreateNew={() => {
+          const t = swapTarget?.type || pickerType || 'material';
+          setAddNewType(t);
+        }}
       />
 
       <MaterialFormModal
         open={addNewType === 'material'}
-        onClose={() => setAddNewType(null)}
-        onSaved={(saved) => addMaterialRow(saved)}
-        onSelectExisting={(existing) => addMaterialRow(existing)}
+        onClose={() => {
+          setAddNewType(null);
+          setSwapTarget(null);
+        }}
+        onSaved={(saved) => {
+          if (swapTarget) replaceRowWithMaterial(swapTarget.rowId, saved);
+          else addMaterialRow(saved);
+          setSwapTarget(null);
+        }}
+        onSelectExisting={(existing) => {
+          if (swapTarget) replaceRowWithMaterial(swapTarget.rowId, existing);
+          else addMaterialRow(existing);
+          setSwapTarget(null);
+        }}
       />
 
       <LabourFormModal
         open={addNewType === 'labour'}
-        onClose={() => setAddNewType(null)}
-        onSaved={(saved) => addLabourRow(saved)}
-        onSelectExisting={(existing) => addLabourRow(existing)}
+        onClose={() => {
+          setAddNewType(null);
+          setSwapTarget(null);
+        }}
+        onSaved={(saved) => {
+          if (swapTarget) replaceRowWithLabour(swapTarget.rowId, saved);
+          else addLabourRow(saved);
+          setSwapTarget(null);
+        }}
+        onSelectExisting={(existing) => {
+          if (swapTarget) replaceRowWithLabour(swapTarget.rowId, existing);
+          else addLabourRow(existing);
+          setSwapTarget(null);
+        }}
       />
 
       <CustomColumnManager open={showCols} onClose={() => setShowCols(false)} scope="analysis" />

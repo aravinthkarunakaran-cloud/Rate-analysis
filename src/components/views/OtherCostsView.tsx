@@ -1,0 +1,327 @@
+import React, { useMemo, useState } from 'react';
+import { Download, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import type { OtherCostCategory, OtherCostEntryType, OtherProjectCost } from '../../types';
+import {
+  generateSequentialCode,
+  isOtherCostIncludedInMargin,
+  OTHER_COST_CATEGORIES,
+  OTHER_COST_ENTRY_TYPES,
+  safeNum,
+} from '../../utils/commercialCalculations';
+import { formatCurrency, formatDateShort, generateUid, nowIso, todayIsoDate } from '../../utils/formatters';
+import { Modal } from '../ui/Modal';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { CommercialImportModal } from '../ui/CommercialImportModal';
+import { exportOtherCostsToExcel } from '../../services/commercialExportService';
+
+export const OtherCostsView: React.FC = () => {
+  const {
+    commercialProjects,
+    purchaseOrders,
+    otherCosts,
+    settings,
+    saveOtherCost,
+    deleteOtherCost,
+  } = useApp();
+
+  const projMap = useMemo(() => new Map(commercialProjects.map((p) => [p.id, p])), [commercialProjects]);
+  const poMap = useMemo(() => new Map(purchaseOrders.map((p) => [p.id, p])), [purchaseOrders]);
+
+  const [search, setSearch] = useState('');
+  const [projectFilter, setProjectFilter] = useState('All');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [editing, setEditing] = useState<OtherProjectCost | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<OtherProjectCost | null>(null);
+
+  // Form
+  const [costRef, setCostRef] = useState('');
+  const [costDate, setCostDate] = useState(todayIsoDate());
+  const [projectId, setProjectId] = useState('');
+  const [category, setCategory] = useState<OtherCostCategory>('Site Expenses');
+  const [description, setDescription] = useState('');
+  const [vendorName, setVendorName] = useState('');
+  const [amountBeforeGst, setAmountBeforeGst] = useState(0);
+  const [gstAmount, setGstAmount] = useState(0);
+  const [includeInMargin, setIncludeInMargin] = useState(true);
+  const [entryType, setEntryType] = useState<OtherCostEntryType>('Project Cost');
+  const [linkedPoId, setLinkedPoId] = useState('');
+  const [remarks, setRemarks] = useState('');
+  const [formError, setFormError] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return otherCosts.filter((c) => {
+      if (projectFilter !== 'All' && c.projectId !== projectFilter) return false;
+      if (q) {
+        const hit =
+          c.costRef.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q) ||
+          c.vendorName.toLowerCase().includes(q) ||
+          c.category.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [otherCosts, projectFilter, search]);
+
+  const includedTotal = filtered
+    .filter(isOtherCostIncludedInMargin)
+    .reduce((a, c) => a + c.amountBeforeGst, 0);
+
+  const openCreate = () => {
+    setEditing(null);
+    setCostRef(generateSequentialCode(otherCosts.map((c) => c.costRef), 'CST'));
+    setCostDate(todayIsoDate());
+    setProjectId(commercialProjects[0]?.id || '');
+    setCategory('Site Expenses');
+    setDescription('');
+    setVendorName('');
+    setAmountBeforeGst(0);
+    setGstAmount(0);
+    setIncludeInMargin(true);
+    setEntryType('Project Cost');
+    setLinkedPoId('');
+    setRemarks('');
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const openEdit = (c: OtherProjectCost) => {
+    setEditing(c);
+    setCostRef(c.costRef);
+    setCostDate(c.costDate);
+    setProjectId(c.projectId);
+    setCategory(c.category);
+    setDescription(c.description);
+    setVendorName(c.vendorName);
+    setAmountBeforeGst(c.amountBeforeGst);
+    setGstAmount(c.gstAmount);
+    setIncludeInMargin(c.includeInMargin);
+    setEntryType(c.entryType);
+    setLinkedPoId(c.linkedPoId || '');
+    setRemarks(c.remarks);
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const handleSave = async () => {
+    if (!projectId || !description.trim()) {
+      setFormError('Project and Description are required.');
+      return;
+    }
+    const ts = nowIso();
+    const before = Math.max(0, safeNum(amountBeforeGst));
+    const gst = Math.max(0, safeNum(gstAmount));
+    await saveOtherCost({
+      id: editing?.id || generateUid('cst'),
+      costRef: costRef.trim(),
+      costDate,
+      projectId,
+      category,
+      description: description.trim(),
+      vendorName: vendorName.trim(),
+      amountBeforeGst: before,
+      gstAmount: gst,
+      totalAmount: before + gst,
+      includeInMargin,
+      entryType,
+      linkedPoId: linkedPoId || undefined,
+      remarks: remarks.trim(),
+      createdAt: editing?.createdAt || ts,
+      updatedAt: ts,
+    });
+    setModalOpen(false);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Other Project Costs</h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Only <strong>Project Cost</strong> entries with <strong>Include in Margin = Yes</strong> and <strong>no Linked PO</strong> enter Estimated Project Cost.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+            <Upload className="h-3.5 w-3.5" /> Import
+          </button>
+          <button type="button" onClick={() => exportOtherCostsToExcel(filtered, commercialProjects, purchaseOrders, 'xlsx')} className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+            <Download className="h-3.5 w-3.5" /> Export Excel
+          </button>
+          <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800">
+            <Plus className="h-3.5 w-3.5" /> Add Cost Entry
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ref, description, category…" className="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2 text-xs" />
+          </div>
+          <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="All">All Projects</option>
+            {commercialProjects.map((p) => <option key={p.id} value={p.id}>{p.projectCode} · {p.projectName}</option>)}
+          </select>
+        </div>
+        <div className="text-xs text-slate-600">
+          Included in Margin (Excl. GST): <strong className="tabular-nums text-teal-800">{formatCurrency(includedTotal, settings)}</strong>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <table className="w-full min-w-[960px] text-left text-xs">
+          <thead className="bg-slate-50 text-[11px] text-slate-600">
+            <tr>
+              <th className="px-3 py-2.5">Ref</th>
+              <th className="px-3 py-2.5">Date</th>
+              <th className="px-3 py-2.5">Project</th>
+              <th className="px-3 py-2.5">Category</th>
+              <th className="px-3 py-2.5">Description</th>
+              <th className="px-3 py-2.5 text-right">Before GST</th>
+              <th className="px-3 py-2.5 text-right">Total</th>
+              <th className="px-3 py-2.5">Entry Type</th>
+              <th className="px-3 py-2.5">Margin Impact</th>
+              <th className="px-3 py-2.5 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200">
+            {filtered.length === 0 ? (
+              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No additional cost entries recorded.</td></tr>
+            ) : (
+              filtered.map((c) => {
+                const counts = isOtherCostIncludedInMargin(c);
+                return (
+                  <tr key={c.id} className="hover:bg-slate-50">
+                    <td className="px-3 py-2 font-semibold text-slate-900">{c.costRef}</td>
+                    <td className="px-3 py-2 text-slate-600">{formatDateShort(c.costDate)}</td>
+                    <td className="px-3 py-2">{projMap.get(c.projectId)?.projectName || '—'}</td>
+                    <td className="px-3 py-2">{c.category}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-slate-800">{c.description}</div>
+                      {c.linkedPoId && (
+                        <div className="text-[10px] text-amber-700">
+                          Linked to PO {poMap.get(c.linkedPoId)?.poNumber || c.linkedPoId} (deduplicated)
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(c.amountBeforeGst, settings)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{formatCurrency(c.totalAmount, settings)}</td>
+                    <td className="px-3 py-2">{c.entryType}</td>
+                    <td className="px-3 py-2">
+                      <span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${counts ? 'bg-teal-50 text-teal-800' : 'bg-slate-100 text-slate-500'}`}>
+                        {counts ? 'Included' : 'Excluded'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                      <button type="button" onClick={() => openEdit(c)} className="rounded p-1 text-slate-500 hover:bg-slate-200"><Pencil className="h-3.5 w-3.5" /></button>
+                      <button type="button" onClick={() => setDeleteTarget(c)} className="ml-1 rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-700"><Trash2 className="h-3.5 w-3.5" /></button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? `Edit Cost — ${editing.costRef}` : 'Add Other Project Cost'}
+        maxWidth="max-w-2xl"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setModalOpen(false)} className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-xs font-medium text-slate-700">Cancel</button>
+            <button type="button" onClick={handleSave} className="rounded-md bg-teal-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-teal-800">Save Cost Entry</button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {formError && <p className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{formError}</p>}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Cost Ref</label>
+              <input value={costRef} onChange={(e) => setCostRef(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Date</label>
+              <input type="date" value={costDate} onChange={(e) => setCostDate(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Project *</label>
+              <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                <option value="">Select Project…</option>
+                {commercialProjects.map((p) => <option key={p.id} value={p.id}>{p.projectCode} — {p.projectName}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Category</label>
+              <select value={category} onChange={(e) => setCategory(e.target.value as OtherCostCategory)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                {OTHER_COST_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Description *</label>
+              <input value={description} onChange={(e) => setDescription(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Vendor / Payee</label>
+              <input value={vendorName} onChange={(e) => setVendorName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Linked PO (Prevents Double-Counting)</label>
+              <select value={linkedPoId} onChange={(e) => setLinkedPoId(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                <option value="">None (Standalone Additional Cost)</option>
+                {purchaseOrders.filter((po) => po.projectId === projectId).map((po) => (
+                  <option key={po.id} value={po.id}>{po.poNumber} · {po.vendorName}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Amount Before GST</label>
+              <input type="number" min={0} step="0.01" value={amountBeforeGst} onChange={(e) => setAmountBeforeGst(safeNum(e.target.value))} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">GST Amount</label>
+              <input type="number" min={0} step="0.01" value={gstAmount} onChange={(e) => setGstAmount(safeNum(e.target.value))} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Entry Type</label>
+              <select value={entryType} onChange={(e) => setEntryType(e.target.value as OtherCostEntryType)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+                {OTHER_COST_ENTRY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <label className="flex items-center gap-2 pt-5 text-xs font-medium text-slate-800">
+              <input type="checkbox" checked={includeInMargin} onChange={(e) => setIncludeInMargin(e.target.checked)} className="accent-teal-700" />
+              Include in Project Margin?
+            </label>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-700">Remarks</label>
+            <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+          </div>
+        </div>
+      </Modal>
+
+      <CommercialImportModal open={importOpen} onClose={() => setImportOpen(false)} entity="other_costs" />
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (deleteTarget) {
+            await deleteOtherCost(deleteTarget.id);
+            setDeleteTarget(null);
+          }
+        }}
+        title="Delete Cost Entry?"
+        message={`Delete "${deleteTarget?.costRef} — ${deleteTarget?.description}"?`}
+        confirmLabel="Delete"
+      />
+    </div>
+  );
+};

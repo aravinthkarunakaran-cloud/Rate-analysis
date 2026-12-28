@@ -4,6 +4,7 @@ import { LabourRecord, MaterialRecord } from '../../types';
 import { Modal } from './Modal';
 import { useApp } from '../../context/AppContext';
 import { formatCurrency } from '../../utils/formatters';
+import { getMaterialDefaultWastage } from '../../utils/calculations';
 
 interface ResourcePickerModalProps {
   open: boolean;
@@ -12,6 +13,10 @@ interface ResourcePickerModalProps {
   onSelectMaterial: (mat: MaterialRecord) => void;
   onSelectLabour: (lab: LabourRecord) => void;
   onCreateNew: () => void;
+  titleOverride?: string;
+  subtitleOverride?: string;
+  actionLabel?: string;
+  currentLinkedId?: string;
 }
 
 export const ResourcePickerModal: React.FC<ResourcePickerModalProps> = ({
@@ -21,6 +26,10 @@ export const ResourcePickerModal: React.FC<ResourcePickerModalProps> = ({
   onSelectMaterial,
   onSelectLabour,
   onCreateNew,
+  titleOverride,
+  subtitleOverride,
+  actionLabel = 'Select',
+  currentLinkedId,
 }) => {
   const { materials, labour, settings, customColumns } = useApp();
   const [query, setQuery] = useState('');
@@ -84,8 +93,14 @@ export const ResourcePickerModal: React.FC<ResourcePickerModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      title={type === 'material' ? 'Select Material from Library' : 'Select Labour from Library'}
-      subtitle="Snapshot of description, unit, and current rate will be added to this rate analysis."
+      title={
+        titleOverride ||
+        (type === 'material' ? 'Select Material from Library' : 'Select Labour from Library')
+      }
+      subtitle={
+        subtitleOverride ||
+        'Snapshot of description, unit, and current rate will be added to this rate analysis.'
+      }
       maxWidth="max-w-3xl"
       footer={
         <div className="flex w-full items-center justify-between gap-3">
@@ -153,37 +168,52 @@ export const ResourcePickerModal: React.FC<ResourcePickerModalProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredMaterials.map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                      {m.materialCode}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="font-medium text-slate-900">{m.name}</div>
-                      <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
-                        {m.category}
-                        {m.brand ? ` · ${m.brand}` : ''}
-                        {m.specification ? ` · ${m.specification}` : ''}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{m.unit}</td>
-                    <td className="px-3 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatCurrency(m.baseRate, settings)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectMaterial(m);
-                          onClose();
-                        }}
-                        className="rounded border border-teal-700 px-2.5 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-700 hover:text-white transition-colors whitespace-nowrap"
-                      >
-                        Select
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredMaterials.map((m) => {
+                  const isCurrent = Boolean(currentLinkedId && m.id === currentLinkedId);
+                  const matWastage = getMaterialDefaultWastage(m, customColumns);
+                  return (
+                    <tr
+                      key={m.id}
+                      className={isCurrent ? 'bg-teal-50/60' : 'hover:bg-slate-50'}
+                    >
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {m.materialCode}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                          <span>{m.name}</span>
+                          {isCurrent && (
+                            <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-medium text-teal-800">
+                              Current
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
+                          {m.category}
+                          {m.brand ? ` · Make: ${m.brand}` : ''}
+                          {matWastage !== null ? ` · Wastage: ${matWastage}%` : ''}
+                          {m.specification ? ` · ${m.specification}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{m.unit}</td>
+                      <td className="px-3 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatCurrency(m.baseRate, settings)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectMaterial(m);
+                            onClose();
+                          }}
+                          className="rounded border border-teal-700 px-2.5 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-700 hover:text-white transition-colors whitespace-nowrap"
+                        >
+                          {isCurrent ? 'Keep' : actionLabel}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )
@@ -203,36 +233,49 @@ export const ResourcePickerModal: React.FC<ResourcePickerModalProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredLabour.map((l) => (
-                <tr key={l.id} className="hover:bg-slate-50">
-                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                    {l.labourCode}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="font-medium text-slate-900">{l.description}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">
-                      {l.trade} · {l.rateBasis}
-                      {l.contractor ? ` · ${l.contractor}` : ''}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{l.unit}</td>
-                  <td className="px-3 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                    {formatCurrency(l.baseRate, settings)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectLabour(l);
-                        onClose();
-                      }}
-                      className="rounded border border-teal-700 px-2.5 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-700 hover:text-white transition-colors whitespace-nowrap"
-                    >
-                      Select
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {filteredLabour.map((l) => {
+                const isCurrent = Boolean(currentLinkedId && l.id === currentLinkedId);
+                return (
+                  <tr
+                    key={l.id}
+                    className={isCurrent ? 'bg-teal-50/60' : 'hover:bg-slate-50'}
+                  >
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {l.labourCode}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
+                        <span>{l.description}</span>
+                        {isCurrent && (
+                          <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-medium text-teal-800">
+                            Current
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {l.trade} · {l.rateBasis}
+                        {l.contractor ? ` · ${l.contractor}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{l.unit}</td>
+                    <td className="px-3 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                      {formatCurrency(l.baseRate, settings)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectLabour(l);
+                          onClose();
+                        }}
+                        className="rounded border border-teal-700 px-2.5 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-700 hover:text-white transition-colors whitespace-nowrap"
+                      >
+                        {isCurrent ? 'Keep' : actionLabel}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

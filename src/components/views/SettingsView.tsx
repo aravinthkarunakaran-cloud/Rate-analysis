@@ -35,6 +35,11 @@ export const SettingsView: React.FC = () => {
     labour,
     analyses,
     quotes,
+    commercialProjects,
+    purchaseOrders,
+    payments,
+    otherCosts,
+    paymentRequests,
     customColumns,
     cloudUser,
     isSigningIn,
@@ -77,7 +82,17 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     storageRepository.estimateStorageUsage().then(setStorageEst);
-  }, [materials.length, labour.length, analyses.length, quotes.length]);
+  }, [
+    materials.length,
+    labour.length,
+    analyses.length,
+    quotes.length,
+    commercialProjects.length,
+    purchaseOrders.length,
+    payments.length,
+    otherCosts.length,
+    paymentRequests.length,
+  ]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -485,6 +500,51 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
+        <div className="grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Default Commercial Cost Basis (Project Margin)
+            </label>
+            <select
+              value={form.defaultCommercialCostBasis ?? 'excl_gst'}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  defaultCommercialCostBasis: e.target.value as 'excl_gst' | 'incl_gst',
+                }))
+              }
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
+            >
+              <option value="excl_gst">Before GST (Recommended when GST is recoverable)</option>
+              <option value="incl_gst">Including GST (When GST is a project cost)</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Can be overridden per project in the Project Register.
+            </p>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Default Payment Request & Outstanding Basis
+            </label>
+            <select
+              value={form.defaultPaymentRequestBasis ?? 'incl_gst'}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  defaultPaymentRequestBasis: e.target.value as 'excl_gst' | 'incl_gst',
+                }))
+              }
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
+            >
+              <option value="incl_gst">Including GST (Recommended for vendor payable amounts)</option>
+              <option value="excl_gst">Before GST (Excl. tax basis)</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Can be switched per payment request or report view.
+            </p>
+          </div>
+        </div>
+
         <div className="flex items-center gap-2.5 pt-1 text-xs text-slate-700">
           <input
             id="sig-toggle"
@@ -510,7 +570,9 @@ export const SettingsView: React.FC = () => {
           </div>
           <div className="text-xs text-slate-500 font-mono tabular-nums">
             {materials.length} mat · {labour.length} lab · {analyses.length} analyses ·{' '}
-            {quotes.length} quotes · {customColumns.length} custom cols
+            {quotes.length} quotes · {commercialProjects.length} projects ·{' '}
+            {purchaseOrders.length} POs · {payments.length} pay · {otherCosts.length} costs ·{' '}
+            {paymentRequests.length} PRs · {customColumns.length} custom cols
             {storageEst ? ` · ${formatBytes(storageEst.usageBytes)} used` : ''}
           </div>
         </div>
@@ -621,7 +683,7 @@ export const SettingsView: React.FC = () => {
         title="Restore JSON Backup"
         subtitle={
           pendingRestore
-            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses, ${pendingRestore.quotes?.length ?? 0} quotes`
+            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses, ${pendingRestore.quotes?.length ?? 0} quotes, ${pendingRestore.commercialProjects?.length ?? 0} projects, ${pendingRestore.purchaseOrders?.length ?? 0} POs, ${pendingRestore.payments?.length ?? 0} payments, ${pendingRestore.otherCosts?.length ?? 0} costs, ${pendingRestore.paymentRequests?.length ?? 0} payment requests`
             : ''
         }
         maxWidth="max-w-lg"
@@ -704,7 +766,7 @@ export const SettingsView: React.FC = () => {
           setConfirmClear(false);
         }}
         title="Clear All Local Workspace Data?"
-        message="This permanently removes all materials, labour rates, rate analyses, quotes, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
+        message="This permanently removes all materials, labour rates, rate analyses, quotes, commercial projects, POs, payments, other project costs, payment requests, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
         confirmLabel="Clear Everything"
       />
     </div>

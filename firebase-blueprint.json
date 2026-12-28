@@ -19,6 +19,8 @@
         "signatureLabels": { "type": "array" },
         "defaultMarkups": { "type": "array" },
         "defaultQuoteGstRate": { "type": "number" },
+        "defaultCommercialCostBasis": { "type": "string", "enum": ["excl_gst", "incl_gst"] },
+        "defaultPaymentRequestBasis": { "type": "string", "enum": ["excl_gst", "incl_gst"] },
         "lastBackupAt": { "type": "string", "maxLength": 64 },
         "hasImportedWorkingSheet": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -139,7 +141,7 @@
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "scope": { "type": "string", "enum": ["material", "labour", "analysis", "quote"] },
+        "scope": { "type": "string", "enum": ["material", "labour", "analysis", "quote", "project"] },
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "dataType": { "type": "string", "enum": ["text", "number", "currency", "percentage", "date", "dropdown", "checkbox"] },
         "dropdownOptions": { "type": "array" },
@@ -148,6 +150,150 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "id", "scope", "name", "dataType", "createdAt", "updatedAt"]
+    },
+    "CommercialProject": {
+      "title": "CommercialProject",
+      "description": "Project Commercial Tracker master record with awarded value, approved variations, target budget, and custom fields.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "projectCode": { "type": "string", "maxLength": 64 },
+        "projectName": { "type": "string", "maxLength": 240 },
+        "clientName": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 200 },
+        "projectManager": { "type": "string", "maxLength": 120 },
+        "awardedValue": { "type": "number" },
+        "approvedVariationValue": { "type": "number" },
+        "targetBudget": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "expectedCompletionDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Active", "On Hold", "Completed"] },
+        "costBasisOverride": { "type": "string", "enum": ["", "excl_gst", "incl_gst"] },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "customFields": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "projectCode", "projectName", "awardedValue", "approvedVariationValue", "targetBudget", "status", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Manual purchase order linked to a CommercialProject.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "poNumber": { "type": "string", "maxLength": 80 },
+        "poDate": { "type": "string", "maxLength": 32 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 200 },
+        "vendorContact": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "valueBeforeGst": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalValueInclGst": { "type": "number" },
+        "adjustmentAmount": { "type": "number" },
+        "requiredPaymentDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Open", "Partially Paid", "Fully Paid", "Closed", "Cancelled"] },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "poNumber", "projectId", "vendorName", "valueBeforeGst", "gstRate", "gstAmount", "totalValueInclGst", "status", "createdAt", "updatedAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Manual actual payment transaction with explicit PO allocations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "paymentRef": { "type": "string", "maxLength": 80 },
+        "paymentDate": { "type": "string", "maxLength": 32 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "vendorName": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["Material", "Labour", "Subcontract", "Transport", "Site Expense", "Other"] },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["Bank Transfer", "NEFT", "RTGS", "IMPS", "Cheque", "Cash", "Other"] },
+        "transactionRef": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Draft", "Posted", "Reversed"] },
+        "reversesPaymentId": { "type": "string", "maxLength": 128 },
+        "allocations": { "type": "array" },
+        "allowOverAllocation": { "type": "boolean" },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "paymentRef", "projectId", "vendorName", "category", "amount", "method", "status", "allocations", "createdAt", "updatedAt"]
+    },
+    "OtherProjectCost": {
+      "title": "OtherProjectCost",
+      "description": "Optional non-PO manual project cost entry with margin inclusion and duplicate prevention.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "costRef": { "type": "string", "maxLength": 80 },
+        "costDate": { "type": "string", "maxLength": 32 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["Labour", "Transport", "Equipment", "Site Expenses", "Design", "Subcontract", "Other"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "vendorName": { "type": "string", "maxLength": 200 },
+        "amountBeforeGst": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "includeInMargin": { "type": "boolean" },
+        "entryType": { "type": "string", "enum": ["Project Cost", "Payment Only", "Informational"] },
+        "linkedPoId": { "type": "string", "maxLength": 128 },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "costRef", "projectId", "category", "amountBeforeGst", "gstAmount", "totalAmount", "includeInMargin", "entryType", "createdAt", "updatedAt"]
+    },
+    "PaymentRequestRecord": {
+      "title": "PaymentRequestRecord",
+      "description": "Payment request sheet document (never counted as actual payment).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "requestNumber": { "type": "string", "maxLength": 80 },
+        "requestDate": { "type": "string", "maxLength": 32 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 200 },
+        "vendorName": { "type": "string", "maxLength": 200 },
+        "vendorContact": { "type": "string", "maxLength": 200 },
+        "requestedBy": { "type": "string", "maxLength": 120 },
+        "requiredPaymentDate": { "type": "string", "maxLength": 32 },
+        "priority": { "type": "string", "enum": ["Normal", "Urgent"] },
+        "paymentMethod": { "type": "string", "enum": ["Bank Transfer", "NEFT", "RTGS", "IMPS", "Cheque", "Other"] },
+        "bankDetails": { "type": "string", "maxLength": 600 },
+        "purpose": { "type": "string", "maxLength": 1000 },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "preparedBy": { "type": "string", "maxLength": 120 },
+        "checkedBy": { "type": "string", "maxLength": 120 },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Draft", "Submitted", "Approved", "Rejected", "Paid", "Cancelled"] },
+        "isAdvance": { "type": "boolean" },
+        "advanceAmount": { "type": "number" },
+        "gstBasis": { "type": "string", "enum": ["excl_gst", "incl_gst"] },
+        "lines": { "type": "array" },
+        "totalPoValueSnapshot": { "type": "number" },
+        "totalPreviousPaymentsSnapshot": { "type": "number" },
+        "totalOutstandingBeforeSnapshot": { "type": "number" },
+        "totalPriorPendingSnapshot": { "type": "number" },
+        "totalRequestedAmount": { "type": "number" },
+        "totalProjectedAfterSnapshot": { "type": "number" },
+        "overOutstandingConfirmed": { "type": "boolean" },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "requestNumber", "projectId", "vendorName", "priority", "status", "isAdvance", "gstBasis", "totalRequestedAmount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -170,6 +316,26 @@
     "/workspaces/{userId}/quotes/{quoteId}": {
       "schema": { "$ref": "QuoteRecord" },
       "description": "Owner-scoped Quote Tracking and tender records."
+    },
+    "/workspaces/{userId}/commercialProjects/{projectId}": {
+      "schema": { "$ref": "CommercialProject" },
+      "description": "Owner-scoped Project Commercial Tracker records."
+    },
+    "/workspaces/{userId}/purchaseOrders/{poId}": {
+      "schema": { "$ref": "PurchaseOrder" },
+      "description": "Owner-scoped manual Purchase Order records."
+    },
+    "/workspaces/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "PaymentRecord" },
+      "description": "Owner-scoped manual payment transactions with explicit PO allocations."
+    },
+    "/workspaces/{userId}/otherCosts/{costId}": {
+      "schema": { "$ref": "OtherProjectCost" },
+      "description": "Owner-scoped additional non-PO project cost records."
+    },
+    "/workspaces/{userId}/paymentRequests/{requestId}": {
+      "schema": { "$ref": "PaymentRequestRecord" },
+      "description": "Owner-scoped payment request sheet records."
     },
     "/workspaces/{userId}/customColumns/{columnId}": {
       "schema": { "$ref": "CustomColumnDefinition" },

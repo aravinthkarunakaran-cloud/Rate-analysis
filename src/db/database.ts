@@ -2,16 +2,21 @@ import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import {
   AppSettings,
   BackupPayload,
+  CommercialProject,
   CustomColumnDefinition,
   LabourRecord,
   MaterialRecord,
+  OtherProjectCost,
+  PaymentRecord,
+  PaymentRequestRecord,
+  PurchaseOrder,
   QuoteRecord,
   RateAnalysisRecord,
 } from '../types';
 import { DEFAULT_MARKUP_RULES } from '../utils/calculations';
 
 export const DB_NAME = 'fitoutrate_db';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 interface FitOutRateDB extends DBSchema {
   materials: {
@@ -40,6 +45,31 @@ interface FitOutRateDB extends DBSchema {
       'by-updated': string;
     };
   };
+  commercialProjects: {
+    key: string;
+    value: CommercialProject;
+    indexes: { 'by-code': string; 'by-status': string; 'by-updated': string };
+  };
+  purchaseOrders: {
+    key: string;
+    value: PurchaseOrder;
+    indexes: { 'by-project': string; 'by-vendor': string; 'by-status': string; 'by-date': string };
+  };
+  payments: {
+    key: string;
+    value: PaymentRecord;
+    indexes: { 'by-project': string; 'by-vendor': string; 'by-date': string; 'by-status': string };
+  };
+  otherCosts: {
+    key: string;
+    value: OtherProjectCost;
+    indexes: { 'by-project': string; 'by-date': string; 'by-category': string };
+  };
+  paymentRequests: {
+    key: string;
+    value: PaymentRequestRecord;
+    indexes: { 'by-project': string; 'by-vendor': string; 'by-status': string; 'by-date': string };
+  };
   customColumns: {
     key: string;
     value: CustomColumnDefinition;
@@ -64,6 +94,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   includeSignatureBlock: true,
   signatureLabels: ['Prepared By', 'Checked By', 'Approved By'],
   defaultQuoteGstRate: 18,
+  defaultCommercialCostBasis: 'excl_gst',
+  defaultPaymentRequestBasis: 'incl_gst',
   hasSeededSampleData: false,
 };
 
@@ -104,6 +136,41 @@ function getDb(): Promise<IDBPDatabase<FitOutRateDB>> {
             quoteStore.createIndex('by-updated', 'updatedAt');
           }
         }
+        if (oldVersion < 3) {
+          if (!db.objectStoreNames.contains('commercialProjects')) {
+            const prjStore = db.createObjectStore('commercialProjects', { keyPath: 'id' });
+            prjStore.createIndex('by-code', 'projectCode');
+            prjStore.createIndex('by-status', 'status');
+            prjStore.createIndex('by-updated', 'updatedAt');
+          }
+          if (!db.objectStoreNames.contains('purchaseOrders')) {
+            const poStore = db.createObjectStore('purchaseOrders', { keyPath: 'id' });
+            poStore.createIndex('by-project', 'projectId');
+            poStore.createIndex('by-vendor', 'vendorName');
+            poStore.createIndex('by-status', 'status');
+            poStore.createIndex('by-date', 'poDate');
+          }
+          if (!db.objectStoreNames.contains('payments')) {
+            const payStore = db.createObjectStore('payments', { keyPath: 'id' });
+            payStore.createIndex('by-project', 'projectId');
+            payStore.createIndex('by-vendor', 'vendorName');
+            payStore.createIndex('by-date', 'paymentDate');
+            payStore.createIndex('by-status', 'status');
+          }
+          if (!db.objectStoreNames.contains('otherCosts')) {
+            const costStore = db.createObjectStore('otherCosts', { keyPath: 'id' });
+            costStore.createIndex('by-project', 'projectId');
+            costStore.createIndex('by-date', 'costDate');
+            costStore.createIndex('by-category', 'category');
+          }
+          if (!db.objectStoreNames.contains('paymentRequests')) {
+            const prStore = db.createObjectStore('paymentRequests', { keyPath: 'id' });
+            prStore.createIndex('by-project', 'projectId');
+            prStore.createIndex('by-vendor', 'vendorName');
+            prStore.createIndex('by-status', 'status');
+            prStore.createIndex('by-date', 'requestDate');
+          }
+        }
       },
     });
   }
@@ -121,15 +188,37 @@ export const storageRepository = {
     labour: LabourRecord[];
     analyses: RateAnalysisRecord[];
     quotes: QuoteRecord[];
+    commercialProjects: CommercialProject[];
+    purchaseOrders: PurchaseOrder[];
+    payments: PaymentRecord[];
+    otherCosts: OtherProjectCost[];
+    paymentRequests: PaymentRequestRecord[];
     customColumns: CustomColumnDefinition[];
     settings: AppSettings;
   }> {
     const db = await getDb();
-    const [materials, labour, analyses, quotes, customColumns, settingsEntry] = await Promise.all([
+    const [
+      materials,
+      labour,
+      analyses,
+      quotes,
+      commercialProjects,
+      purchaseOrders,
+      payments,
+      otherCosts,
+      paymentRequests,
+      customColumns,
+      settingsEntry,
+    ] = await Promise.all([
       db.getAll('materials'),
       db.getAll('labour'),
       db.getAll('analyses'),
       db.getAll('quotes'),
+      db.getAll('commercialProjects'),
+      db.getAll('purchaseOrders'),
+      db.getAll('payments'),
+      db.getAll('otherCosts'),
+      db.getAll('paymentRequests'),
       db.getAll('customColumns'),
       db.get('meta', 'settings'),
     ]);
@@ -144,6 +233,21 @@ export const storageRepository = {
       labour: labour.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
       analyses: analyses.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
       quotes: quotes.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+      commercialProjects: commercialProjects.sort((a, b) =>
+        (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      ),
+      purchaseOrders: purchaseOrders.sort((a, b) =>
+        (b.poDate || b.updatedAt || '').localeCompare(a.poDate || a.updatedAt || '')
+      ),
+      payments: payments.sort((a, b) =>
+        (b.paymentDate || b.updatedAt || '').localeCompare(a.paymentDate || a.updatedAt || '')
+      ),
+      otherCosts: otherCosts.sort((a, b) =>
+        (b.costDate || b.updatedAt || '').localeCompare(a.costDate || a.updatedAt || '')
+      ),
+      paymentRequests: paymentRequests.sort((a, b) =>
+        (b.requestDate || b.updatedAt || '').localeCompare(a.requestDate || a.updatedAt || '')
+      ),
       customColumns,
       settings: storedSettings
         ? { ...DEFAULT_SETTINGS, ...storedSettings }
@@ -253,6 +357,101 @@ export const storageRepository = {
     await tx.done;
   },
 
+  // --- Commercial Projects ---
+  async saveCommercialProject(record: CommercialProject): Promise<void> {
+    const db = await getDb();
+    await db.put('commercialProjects', record);
+  },
+
+  async saveCommercialProjectsBulk(records: CommercialProject[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('commercialProjects', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deleteCommercialProject(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('commercialProjects', id);
+  },
+
+  // --- Purchase Orders ---
+  async savePurchaseOrder(record: PurchaseOrder): Promise<void> {
+    const db = await getDb();
+    await db.put('purchaseOrders', record);
+  },
+
+  async savePurchaseOrdersBulk(records: PurchaseOrder[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('purchaseOrders', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deletePurchaseOrder(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('purchaseOrders', id);
+  },
+
+  // --- Payments ---
+  async savePayment(record: PaymentRecord): Promise<void> {
+    const db = await getDb();
+    await db.put('payments', record);
+  },
+
+  async savePaymentsBulk(records: PaymentRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('payments', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deletePayment(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('payments', id);
+  },
+
+  // --- Other Project Costs ---
+  async saveOtherCost(record: OtherProjectCost): Promise<void> {
+    const db = await getDb();
+    await db.put('otherCosts', record);
+  },
+
+  async saveOtherCostsBulk(records: OtherProjectCost[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('otherCosts', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deleteOtherCost(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('otherCosts', id);
+  },
+
+  // --- Payment Requests ---
+  async savePaymentRequest(record: PaymentRequestRecord): Promise<void> {
+    const db = await getDb();
+    await db.put('paymentRequests', record);
+  },
+
+  async savePaymentRequestsBulk(records: PaymentRequestRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('paymentRequests', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deletePaymentRequest(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('paymentRequests', id);
+  },
+
   async saveCustomColumn(col: CustomColumnDefinition): Promise<void> {
     const db = await getDb();
     await db.put('customColumns', col);
@@ -273,12 +472,29 @@ export const storageRepository = {
     labour: LabourRecord[];
     analyses: RateAnalysisRecord[];
     quotes?: QuoteRecord[];
+    commercialProjects?: CommercialProject[];
+    purchaseOrders?: PurchaseOrder[];
+    payments?: PaymentRecord[];
+    otherCosts?: OtherProjectCost[];
+    paymentRequests?: PaymentRequestRecord[];
     customColumns: CustomColumnDefinition[];
     settings: AppSettings;
   }): Promise<void> {
     const db = await getDb();
     const tx = db.transaction(
-      ['materials', 'labour', 'analyses', 'quotes', 'customColumns', 'meta'],
+      [
+        'materials',
+        'labour',
+        'analyses',
+        'quotes',
+        'commercialProjects',
+        'purchaseOrders',
+        'payments',
+        'otherCosts',
+        'paymentRequests',
+        'customColumns',
+        'meta',
+      ],
       'readwrite'
     );
 
@@ -287,6 +503,11 @@ export const storageRepository = {
       tx.objectStore('labour').clear(),
       tx.objectStore('analyses').clear(),
       tx.objectStore('quotes').clear(),
+      tx.objectStore('commercialProjects').clear(),
+      tx.objectStore('purchaseOrders').clear(),
+      tx.objectStore('payments').clear(),
+      tx.objectStore('otherCosts').clear(),
+      tx.objectStore('paymentRequests').clear(),
       tx.objectStore('customColumns').clear(),
     ]);
 
@@ -295,6 +516,13 @@ export const storageRepository = {
       ...payload.labour.map((r) => tx.objectStore('labour').put(r)),
       ...payload.analyses.map((r) => tx.objectStore('analyses').put(r)),
       ...(payload.quotes || []).map((q) => tx.objectStore('quotes').put(q)),
+      ...(payload.commercialProjects || []).map((p) =>
+        tx.objectStore('commercialProjects').put(p)
+      ),
+      ...(payload.purchaseOrders || []).map((p) => tx.objectStore('purchaseOrders').put(p)),
+      ...(payload.payments || []).map((p) => tx.objectStore('payments').put(p)),
+      ...(payload.otherCosts || []).map((c) => tx.objectStore('otherCosts').put(c)),
+      ...(payload.paymentRequests || []).map((r) => tx.objectStore('paymentRequests').put(r)),
       ...payload.customColumns.map((c) => tx.objectStore('customColumns').put(c)),
       tx.objectStore('meta').put({ key: 'settings', value: payload.settings }),
     ]);
@@ -305,7 +533,18 @@ export const storageRepository = {
   async clearAllData(): Promise<void> {
     const db = await getDb();
     const tx = db.transaction(
-      ['materials', 'labour', 'analyses', 'quotes', 'customColumns'],
+      [
+        'materials',
+        'labour',
+        'analyses',
+        'quotes',
+        'commercialProjects',
+        'purchaseOrders',
+        'payments',
+        'otherCosts',
+        'paymentRequests',
+        'customColumns',
+      ],
       'readwrite'
     );
     await Promise.all([
@@ -313,6 +552,11 @@ export const storageRepository = {
       tx.objectStore('labour').clear(),
       tx.objectStore('analyses').clear(),
       tx.objectStore('quotes').clear(),
+      tx.objectStore('commercialProjects').clear(),
+      tx.objectStore('purchaseOrders').clear(),
+      tx.objectStore('payments').clear(),
+      tx.objectStore('otherCosts').clear(),
+      tx.objectStore('paymentRequests').clear(),
       tx.objectStore('customColumns').clear(),
     ]);
     await tx.done;
@@ -358,6 +602,18 @@ export function validateBackupPayload(raw: unknown): {
   if (obj.quotes !== undefined && !Array.isArray(obj.quotes)) {
     return { valid: false, error: 'Invalid quotes array in backup file.' };
   }
+  const optionalArrays: Array<keyof BackupPayload> = [
+    'commercialProjects',
+    'purchaseOrders',
+    'payments',
+    'otherCosts',
+    'paymentRequests',
+  ];
+  for (const key of optionalArrays) {
+    if (obj[key] !== undefined && !Array.isArray(obj[key])) {
+      return { valid: false, error: `Invalid ${key} array in backup file.` };
+    }
+  }
   return {
     valid: true,
     payload: {
@@ -368,6 +624,11 @@ export function validateBackupPayload(raw: unknown): {
       labour: obj.labour,
       analyses: obj.analyses,
       quotes: Array.isArray(obj.quotes) ? obj.quotes : [],
+      commercialProjects: Array.isArray(obj.commercialProjects) ? obj.commercialProjects : [],
+      purchaseOrders: Array.isArray(obj.purchaseOrders) ? obj.purchaseOrders : [],
+      payments: Array.isArray(obj.payments) ? obj.payments : [],
+      otherCosts: Array.isArray(obj.otherCosts) ? obj.otherCosts : [],
+      paymentRequests: Array.isArray(obj.paymentRequests) ? obj.paymentRequests : [],
       customColumns: obj.customColumns,
       settings: { ...DEFAULT_SETTINGS, ...obj.settings },
     },

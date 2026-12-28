@@ -89,7 +89,8 @@ service cloud.firestore {
           'companyAddress', 'defaultPreparedBy', 'defaultReportTitle',
           'currencyCode', 'currencySymbol', 'decimalPrecision',
           'includeSignatureBlock', 'signatureLabels', 'defaultMarkups',
-          'defaultQuoteGstRate', 'lastBackupAt', 'hasImportedWorkingSheet',
+          'defaultQuoteGstRate', 'defaultCommercialCostBasis', 'defaultPaymentRequestBasis',
+          'lastBackupAt', 'hasImportedWorkingSheet',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -110,6 +111,8 @@ service cloud.firestore {
         && (!('includeSignatureBlock' in data) || data.includeSignatureBlock is bool)
         && (!('hasImportedWorkingSheet' in data) || data.hasImportedWorkingSheet is bool)
         && (!('defaultQuoteGstRate' in data) || (data.defaultQuoteGstRate is number && data.defaultQuoteGstRate >= 0 && data.defaultQuoteGstRate <= 100))
+        && (!('defaultCommercialCostBasis' in data) || data.defaultCommercialCostBasis in ['excl_gst', 'incl_gst'])
+        && (!('defaultPaymentRequestBasis' in data) || data.defaultPaymentRequestBasis in ['excl_gst', 'incl_gst'])
         && isValidOptionalString(data, 'lastBackupAt', 64)
         && isValidOptionalStringList(data, 'signatureLabels', 5)
         && isValidOptionalMapList(data, 'defaultMarkups', 30)
@@ -278,7 +281,7 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.id == columnId
         && isValidId(data.id)
-        && data.scope in ['material', 'labour', 'analysis', 'quote']
+        && data.scope in ['material', 'labour', 'analysis', 'quote', 'project']
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.dataType in ['text', 'number', 'currency', 'percentage', 'date', 'dropdown', 'checkbox']
         && isValidOptionalStringList(data, 'dropdownOptions', 50)
@@ -317,6 +320,7 @@ service cloud.firestore {
           'defaultPreparedBy', 'defaultReportTitle', 'currencyCode',
           'currencySymbol', 'decimalPrecision', 'includeSignatureBlock',
           'signatureLabels', 'defaultMarkups', 'defaultQuoteGstRate',
+          'defaultCommercialCostBasis', 'defaultPaymentRequestBasis',
           'lastBackupAt', 'hasImportedWorkingSheet', 'updatedAt'
         ]);
     }
@@ -333,9 +337,194 @@ service cloud.firestore {
           'companyName', 'companyAddress', 'defaultPreparedBy',
           'defaultReportTitle', 'currencyCode', 'currencySymbol',
           'decimalPrecision', 'includeSignatureBlock', 'signatureLabels',
-          'defaultMarkups', 'defaultQuoteGstRate', 'lastBackupAt',
-          'hasImportedWorkingSheet', 'updatedAt'
+          'defaultMarkups', 'defaultQuoteGstRate',
+          'defaultCommercialCostBasis', 'defaultPaymentRequestBasis',
+          'lastBackupAt', 'hasImportedWorkingSheet', 'updatedAt'
         ]);
+    }
+
+    function isValidCommercialProject(data, projectId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'projectCode', 'projectName', 'awardedValue',
+          'approvedVariationValue', 'targetBudget', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'projectCode', 'projectName', 'clientName',
+          'location', 'projectManager', 'awardedValue', 'approvedVariationValue',
+          'targetBudget', 'startDate', 'expectedCompletionDate', 'status',
+          'costBasisOverride', 'remarks', 'customFields', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == projectId
+        && isValidId(data.id)
+        && data.projectCode is string && data.projectCode.size() >= 1 && data.projectCode.size() <= 64
+        && data.projectName is string && data.projectName.size() <= 240
+        && isValidOptionalString(data, 'clientName', 200)
+        && isValidOptionalString(data, 'location', 200)
+        && isValidOptionalString(data, 'projectManager', 120)
+        && data.awardedValue is number && data.awardedValue >= 0
+        && data.approvedVariationValue is number
+        && data.targetBudget is number && data.targetBudget >= 0
+        && isValidOptionalString(data, 'startDate', 32)
+        && isValidOptionalString(data, 'expectedCompletionDate', 32)
+        && data.status in ['Active', 'On Hold', 'Completed']
+        && (!('costBasisOverride' in data) || data.costBasisOverride in ['', 'excl_gst', 'incl_gst'])
+        && isValidOptionalString(data, 'remarks', 2000)
+        && (!('customFields' in data) || data.customFields is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data, poId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'poNumber', 'projectId', 'vendorName',
+          'valueBeforeGst', 'gstRate', 'gstAmount', 'totalValueInclGst',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'poNumber', 'poDate', 'projectId', 'vendorName',
+          'vendorContact', 'description', 'valueBeforeGst', 'gstRate',
+          'gstAmount', 'totalValueInclGst', 'adjustmentAmount',
+          'requiredPaymentDate', 'status', 'remarks', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == poId
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && data.poNumber is string && data.poNumber.size() >= 1 && data.poNumber.size() <= 80
+        && isValidOptionalString(data, 'poDate', 32)
+        && data.vendorName is string && data.vendorName.size() <= 200
+        && isValidOptionalString(data, 'vendorContact', 200)
+        && isValidOptionalString(data, 'description', 1000)
+        && data.valueBeforeGst is number && data.valueBeforeGst >= 0
+        && data.gstRate is number && data.gstRate >= 0 && data.gstRate <= 100
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalValueInclGst is number && data.totalValueInclGst >= 0
+        && (!('adjustmentAmount' in data) || data.adjustmentAmount is number)
+        && isValidOptionalString(data, 'requiredPaymentDate', 32)
+        && data.status in ['Open', 'Partially Paid', 'Fully Paid', 'Closed', 'Cancelled']
+        && isValidOptionalString(data, 'remarks', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data, payId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'paymentRef', 'projectId', 'vendorName',
+          'category', 'amount', 'method', 'status', 'allocations',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'paymentRef', 'paymentDate', 'projectId',
+          'vendorName', 'description', 'category', 'amount', 'method',
+          'transactionRef', 'status', 'reversesPaymentId', 'allocations',
+          'allowOverAllocation', 'remarks', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == payId
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && data.paymentRef is string && data.paymentRef.size() >= 1 && data.paymentRef.size() <= 80
+        && isValidOptionalString(data, 'paymentDate', 32)
+        && data.vendorName is string && data.vendorName.size() <= 200
+        && isValidOptionalString(data, 'description', 1000)
+        && data.category in ['Material', 'Labour', 'Subcontract', 'Transport', 'Site Expense', 'Other']
+        && data.amount is number
+        && data.method in ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Cash', 'Other']
+        && isValidOptionalString(data, 'transactionRef', 120)
+        && data.status in ['Draft', 'Posted', 'Reversed']
+        && isValidOptionalString(data, 'reversesPaymentId', 128)
+        && data.allocations is list && data.allocations.size() <= 100
+        && (data.allocations.size() == 0 || data.allocations[0] is map)
+        && (!('allowOverAllocation' in data) || data.allowOverAllocation is bool)
+        && isValidOptionalString(data, 'remarks', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOtherProjectCost(data, costId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'costRef', 'projectId', 'category',
+          'amountBeforeGst', 'gstAmount', 'totalAmount',
+          'includeInMargin', 'entryType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'costRef', 'costDate', 'projectId', 'category',
+          'description', 'vendorName', 'amountBeforeGst', 'gstAmount',
+          'totalAmount', 'includeInMargin', 'entryType', 'linkedPoId',
+          'remarks', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == costId
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && data.costRef is string && data.costRef.size() >= 1 && data.costRef.size() <= 80
+        && isValidOptionalString(data, 'costDate', 32)
+        && data.category in ['Labour', 'Transport', 'Equipment', 'Site Expenses', 'Design', 'Subcontract', 'Other']
+        && isValidOptionalString(data, 'description', 1000)
+        && isValidOptionalString(data, 'vendorName', 200)
+        && data.amountBeforeGst is number && data.amountBeforeGst >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.includeInMargin is bool
+        && data.entryType in ['Project Cost', 'Payment Only', 'Informational']
+        && isValidOptionalString(data, 'linkedPoId', 128)
+        && isValidOptionalString(data, 'remarks', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, reqId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'requestNumber', 'projectId', 'vendorName',
+          'priority', 'status', 'isAdvance', 'gstBasis', 'totalRequestedAmount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'requestNumber', 'requestDate', 'projectId',
+          'clientName', 'vendorName', 'vendorContact', 'requestedBy',
+          'requiredPaymentDate', 'priority', 'paymentMethod', 'bankDetails',
+          'purpose', 'remarks', 'preparedBy', 'checkedBy', 'approvedBy',
+          'status', 'isAdvance', 'advanceAmount', 'gstBasis', 'lines',
+          'totalPoValueSnapshot', 'totalPreviousPaymentsSnapshot',
+          'totalOutstandingBeforeSnapshot', 'totalPriorPendingSnapshot',
+          'totalRequestedAmount', 'totalProjectedAfterSnapshot',
+          'overOutstandingConfirmed', 'history', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == reqId
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && data.requestNumber is string && data.requestNumber.size() >= 1 && data.requestNumber.size() <= 80
+        && isValidOptionalString(data, 'requestDate', 32)
+        && isValidOptionalString(data, 'clientName', 200)
+        && data.vendorName is string && data.vendorName.size() <= 200
+        && isValidOptionalString(data, 'vendorContact', 200)
+        && isValidOptionalString(data, 'requestedBy', 120)
+        && isValidOptionalString(data, 'requiredPaymentDate', 32)
+        && data.priority in ['Normal', 'Urgent']
+        && (!('paymentMethod' in data) || data.paymentMethod in ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Other'])
+        && isValidOptionalString(data, 'bankDetails', 600)
+        && isValidOptionalString(data, 'purpose', 1000)
+        && isValidOptionalString(data, 'remarks', 2000)
+        && isValidOptionalString(data, 'preparedBy', 120)
+        && isValidOptionalString(data, 'checkedBy', 120)
+        && isValidOptionalString(data, 'approvedBy', 120)
+        && data.status in ['Draft', 'Submitted', 'Approved', 'Rejected', 'Paid', 'Cancelled']
+        && data.isAdvance is bool
+        && (!('advanceAmount' in data) || (data.advanceAmount is number && data.advanceAmount >= 0))
+        && data.gstBasis in ['excl_gst', 'incl_gst']
+        && (!('lines' in data) || (data.lines is list && data.lines.size() <= 100 && (data.lines.size() == 0 || data.lines[0] is map)))
+        && (!('totalPoValueSnapshot' in data) || data.totalPoValueSnapshot is number)
+        && (!('totalPreviousPaymentsSnapshot' in data) || data.totalPreviousPaymentsSnapshot is number)
+        && (!('totalOutstandingBeforeSnapshot' in data) || data.totalOutstandingBeforeSnapshot is number)
+        && (!('totalPriorPendingSnapshot' in data) || data.totalPriorPendingSnapshot is number)
+        && data.totalRequestedAmount is number && data.totalRequestedAmount >= 0
+        && (!('totalProjectedAfterSnapshot' in data) || data.totalProjectedAfterSnapshot is number)
+        && (!('overOutstandingConfirmed' in data) || data.overOutstandingConfirmed is bool)
+        && (!('history' in data) || (data.history is list && data.history.size() <= 50 && (data.history.size() == 0 || data.history[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -463,6 +652,111 @@ service cloud.firestore {
           ])
           && isWorkspaceMember(workspaceId);
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(quoteDocId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /commercialProjects/{projectId} {
+        allow get: if isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(projectId)
+          && isValidCommercialProject(incoming(), projectId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(projectId)
+          && isValidCommercialProject(incoming(), projectId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /purchaseOrders/{poId} {
+        allow get: if isValidId(workspaceId) && isValidId(poId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(poId)
+          && isValidPurchaseOrder(incoming(), poId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(poId)
+          && isValidPurchaseOrder(incoming(), poId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(poId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(workspaceId) && isValidId(paymentId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(paymentId)
+          && isValidPaymentRecord(incoming(), paymentId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(paymentId)
+          && isValidPaymentRecord(incoming(), paymentId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(paymentId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /otherCosts/{costId} {
+        allow get: if isValidId(workspaceId) && isValidId(costId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(costId)
+          && isValidOtherProjectCost(incoming(), costId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(costId)
+          && isValidOtherProjectCost(incoming(), costId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(costId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /paymentRequests/{requestId} {
+        allow get: if isValidId(workspaceId) && isValidId(requestId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(requestId)
+          && isValidPaymentRequest(incoming(), requestId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(requestId)
+          && isValidPaymentRequest(incoming(), requestId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(requestId) && isWorkspaceMember(workspaceId);
       }
 
       match /customColumns/{columnId} {

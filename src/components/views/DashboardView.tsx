@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Database,
   FilePlus2,
   HardDrive,
   PackagePlus,
+  RefreshCw,
   Search,
   UserPlus,
 } from 'lucide-react';
@@ -12,6 +14,7 @@ import { useApp } from '../../context/AppContext';
 import { calculateAnalysis, findStaleRows } from '../../utils/calculations';
 import { formatCurrency, formatDateShort } from '../../utils/formatters';
 import { LabourFormModal, MaterialFormModal } from '../ui/LibraryItemFormModal';
+import { OutdatedAnalysisEntry, RateUpdatesModal } from '../ui/RateUpdatesModal';
 
 export const DashboardView: React.FC = () => {
   const {
@@ -25,24 +28,30 @@ export const DashboardView: React.FC = () => {
     importAttachedWorkingSheet,
     setRoute,
     createBlankAnalysis,
+    syncAnalysesWithLatestRates,
   } = useApp();
 
   const [search, setSearch] = useState('');
   const [inspectId, setInspectId] = useState<string>(analyses[0]?.id || '');
   const [showAddMat, setShowAddMat] = useState(false);
   const [showAddLab, setShowAddLab] = useState(false);
+  const [showRateUpdates, setShowRateUpdates] = useState(false);
 
   const staleSummary = useMemo(() => {
     let count = 0;
+    let totalRows = 0;
     const map = new Map<string, number>();
+    const entries: OutdatedAnalysisEntry[] = [];
     for (const a of analyses) {
       const s = findStaleRows(a, materials, labour);
       if (s.length > 0) {
         count++;
+        totalRows += s.length;
         map.set(a.id, s.length);
+        entries.push({ analysis: a, staleRows: s });
       }
     }
-    return { count, map };
+    return { count, totalRows, map, entries };
   }, [analyses, materials, labour]);
 
   const filteredAnalyses = useMemo(() => {
@@ -164,7 +173,10 @@ export const DashboardView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setRoute('register')}
+          onClick={() => {
+            if (staleSummary.count > 0) setShowRateUpdates(true);
+            else setRoute('register');
+          }}
           className="flex flex-col items-start px-5 py-4 text-left transition-colors hover:bg-slate-50"
         >
           <span className="text-xs font-medium text-slate-500">Library Rate Updates</span>
@@ -177,11 +189,43 @@ export const DashboardView: React.FC = () => {
           </span>
           <span className="mt-1 text-xs text-slate-500">
             {staleSummary.count > 0
-              ? 'Analyses retain older locked rates'
+              ? `${staleSummary.totalRows} row(s) differ — click to review`
               : 'All linked rates match library'}
           </span>
         </button>
       </div>
+
+      {/* Changed Library Rates Alert Banner */}
+      {staleSummary.count > 0 && (
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 lg:flex-row lg:items-center">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div>
+              <span className="font-semibold">
+                Material or labour rates changed in your library.
+              </span>{' '}
+              {staleSummary.count} rate analysis{staleSummary.count === 1 ? '' : 'es'} ({staleSummary.totalRows} row{staleSummary.totalRows === 1 ? '' : 's'}) still show older prices. Update individual analyses or sync all rate analyses to the latest prices.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setRoute('register')}
+              className="rounded-md border border-amber-400 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+            >
+              View in Master Register
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRateUpdates(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Review & Update Prices ({staleSummary.count})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Item Rate Inspector (grounded in user's attached CSV working sheet) */}
       {inspectedAnalysis && inspectedCalc && (
@@ -365,10 +409,15 @@ export const DashboardView: React.FC = () => {
                           <div className="font-medium text-slate-900 line-clamp-1">
                             {a.itemDescription || 'Untitled Rate Analysis'}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500">
-                            {a.projectName || 'Unassigned Project'} · Updated {formatDateShort(a.updatedAt)}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            <span>
+                              {a.projectName || 'Unassigned Project'} · Updated {formatDateShort(a.updatedAt)}
+                            </span>
                             {staleCount > 0 && (
-                              <span className="text-amber-700"> · Rate update available</span>
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                {staleCount} outdated
+                              </span>
                             )}
                           </div>
                         </td>
@@ -510,6 +559,14 @@ export const DashboardView: React.FC = () => {
 
       <MaterialFormModal open={showAddMat} onClose={() => setShowAddMat(false)} />
       <LabourFormModal open={showAddLab} onClose={() => setShowAddLab(false)} />
+      <RateUpdatesModal
+        open={showRateUpdates}
+        onClose={() => setShowRateUpdates(false)}
+        entries={staleSummary.entries}
+        onConfirmUpdate={async (ids) => {
+          await syncAnalysesWithLatestRates(ids);
+        }}
+      />
     </div>
   );
 };

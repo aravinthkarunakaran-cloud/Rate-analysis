@@ -59,7 +59,9 @@ export const CustomColumnManager: React.FC<CustomColumnManagerProps> = ({
         ? 'Labour Rate Library'
         : scope === 'quote'
           ? 'Quote Tracking Register'
-          : 'Rate Analysis Table';
+          : scope === 'project'
+            ? 'Project Commercial Register'
+            : 'Rate Analysis Table';
 
   const resetForm = () => {
     setEditingId(null);
@@ -159,7 +161,9 @@ export const CustomColumnManager: React.FC<CustomColumnManagerProps> = ({
                     ? 'e.g. Freight, Handling, Wastage %'
                     : scope === 'quote'
                       ? 'e.g. Tender Ref, Architect Name, Priority'
-                      : 'e.g. Manufacturer Code, Wastage %'
+                      : scope === 'project'
+                        ? 'e.g. Site Engineer, Payment Terms, Retention %'
+                        : 'e.g. Manufacturer Code, Wastage %'
                 }
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
               />
