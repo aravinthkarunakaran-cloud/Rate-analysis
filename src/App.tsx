@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Cloud,
   CloudOff,
+  Coins,
   FileBarChart2,
   FileCheck2,
   FilePlus2,
@@ -42,6 +43,7 @@ import { ProjectRegisterView } from './components/views/ProjectRegisterView';
 import { PoRegisterView } from './components/views/PoRegisterView';
 import { PaymentRegisterView } from './components/views/PaymentRegisterView';
 import { OtherCostsView } from './components/views/OtherCostsView';
+import { PettyCashLedgerView } from './components/views/PettyCashLedgerView';
 import { OutstandingSummaryView } from './components/views/OutstandingSummaryView';
 import { PaymentRequestRegisterView } from './components/views/PaymentRequestRegisterView';
 import { CommercialReportsView } from './components/views/CommercialReportsView';
@@ -65,6 +67,7 @@ const COMMERCIAL_NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.Ele
   { id: 'comm_pos', label: 'PO Register', icon: FileSpreadsheet },
   { id: 'comm_payments', label: 'Payment Register', icon: Wallet },
   { id: 'comm_costs', label: 'Other Project Costs', icon: Receipt },
+  { id: 'comm_petty_cash', label: 'Petty Cash Ledger', icon: Coins },
   { id: 'comm_outstanding', label: 'Outstanding Summary', icon: Scale },
   { id: 'comm_payment_requests', label: 'Payment Requests', icon: FileCheck2 },
   { id: 'comm_reports', label: 'Reports & Export', icon: FileBarChart2 },
@@ -90,6 +93,7 @@ export default function App() {
     payments,
     otherCosts,
     paymentRequests,
+    pettyCashEntries,
     cloudUser,
     isSigningIn,
     workspaceMeta,
@@ -129,6 +133,7 @@ export default function App() {
     if (id === 'comm_pos') return purchaseOrders.filter((p) => p.status !== 'Cancelled').length;
     if (id === 'comm_payments') return payments.filter((p) => p.status === 'Posted' && !p.reversesPaymentId).length;
     if (id === 'comm_costs') return otherCosts.length;
+    if (id === 'comm_petty_cash') return pettyCashEntries.length;
     if (id === 'comm_payment_requests') {
       return paymentRequests.filter((r) => r.status === 'Submitted' || r.status === 'Approved').length;
     }
@@ -163,6 +168,8 @@ export default function App() {
         return <PaymentRegisterView />;
       case 'comm_costs':
         return <OtherCostsView />;
+      case 'comm_petty_cash':
+        return <PettyCashLedgerView />;
       case 'comm_outstanding':
         return <OutstandingSummaryView />;
       case 'comm_payment_requests':

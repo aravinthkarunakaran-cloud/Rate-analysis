@@ -8,16 +8,23 @@ import type {
   OtherProjectCost,
   PaymentRecord,
   PaymentRequestRecord,
+  PettyCashEntry,
   PurchaseOrder,
 } from '../types/index.ts';
 import {
+  buildPettyCashStatement,
   calculatePoValues,
+  computePaymentRequestTotals,
+  computePettyCashBalances,
   computePoSnapshot,
   computeProjectCommercials,
   getPaymentAllocationSum,
+  getPaymentRequestDisplayMeta,
   getPaymentUnallocated,
+  getPettyCashEntryDelta,
   getProjectRevisedValue,
   isOtherCostIncludedInMargin,
+  normalizePersonKey,
   OTHER_COST_CATEGORIES,
   OTHER_COST_ENTRY_TYPES,
   PAYMENT_CATEGORIES,
@@ -87,60 +94,106 @@ function downloadCsv(rows: Array<Array<string | number>>, filename: string): voi
   URL.revokeObjectURL(url);
 }
 
+function makeUniqueSheetName(raw: string, used: Set<string>): string {
+  const cleaned = (raw || 'Sheet')
+    .replace(/[:\\/?*[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = (cleaned || 'Sheet').slice(0, 31);
+  if (!used.has(base.toLowerCase())) {
+    used.add(base.toLowerCase());
+    return base;
+  }
+  let idx = 2;
+  while (idx < 999) {
+    const suffix = ` (${idx})`;
+    const candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    if (!used.has(candidate.toLowerCase())) {
+      used.add(candidate.toLowerCase());
+      return candidate;
+    }
+    idx += 1;
+  }
+  return `${Date.now()}`.slice(-31);
+}
+
 /**
  * Exports a single Payment Request Sheet as a professional 2-sheet Excel workbook:
  * - Sheet 1: Payment Request Summary (with formulas referencing Sheet 2)
- * - Sheet 2: PO-wise Details (actual saved snapshot values + live formulas)
+ * - Sheet 2: Line Details (PO & Without-PO lines with project, vendor, and live formulas)
  */
 export function exportPaymentRequestToExcel(
   pr: PaymentRequestRecord,
-  project: CommercialProject | undefined,
+  projectOrProjects: CommercialProject | CommercialProject[] | undefined,
   settings: AppSettings
 ): void {
+  const projects = Array.isArray(projectOrProjects)
+    ? projectOrProjects
+    : projectOrProjects
+      ? [projectOrProjects]
+      : [];
+  const projMap = new Map(projects.map((p) => [p.id, p]));
+  const meta = getPaymentRequestDisplayMeta(pr, projects);
+  const lines = pr.isAdvance ? [] : pr.lines || [];
+  const totals = computePaymentRequestTotals(lines, pr.isAdvance, pr.advanceAmount, pr.gstBasis);
+
   const wb = XLSX.utils.book_new();
   const basisLabel =
     pr.gstBasis === 'incl_gst' ? 'Including GST (Vendor Payable)' : 'Before GST (Excl. GST)';
 
-  // --- Sheet 2: PO-wise Details (build first to know row count for formulas) ---
+  // --- Sheet 2: Line Details (build first to know row count for formulas) ---
   const detailRows: Array<Array<string | number>> = [
     [
-      'PO Number',
-      'PO Date',
+      'Type',
+      'Project',
+      'Vendor / Payee',
+      'PO / Ref No.',
+      'Date',
       'Description',
       'PO Value (Before GST)',
       'GST Amount',
       'Total PO Value (Incl. GST)',
       'Adjustment',
       'Previous Payments (Posted)',
-      'Current Outstanding (Before Request)',
+      'Current Outstanding (Before Req.)',
       'Prior Pending/Approved (Info Only)',
       'Requested Now',
-      'Projected Outstanding After Request',
+      'Projected Outstanding After',
       'Remarks',
     ],
   ];
 
-  const lines = pr.isAdvance ? [] : pr.lines || [];
   lines.forEach((l) => {
+    const isNonPo = l.lineType === 'non_po';
+    const lineProjId = l.projectId || (isNonPo ? '' : pr.projectId);
+    const lineProjName =
+      l.projectName || (lineProjId ? projMap.get(lineProjId)?.projectName || '' : '') || (isNonPo ? 'General' : meta.projectLabel);
+    const lineVendor = l.vendorName || pr.vendorName || '';
     detailRows.push([
-      l.poNumber,
+      isNonPo ? 'Without PO' : 'PO',
+      lineProjName,
+      lineVendor,
+      l.poNumber || (isNonPo ? 'Without PO' : ''),
       l.poDate || '',
       l.description || '',
-      safeNum(l.valueBeforeGst),
-      safeNum(l.gstAmount),
-      safeNum(l.totalValueInclGst),
-      safeNum(l.adjustmentAmount),
-      safeNum(l.previousPayments),
-      safeNum(l.currentOutstanding),
-      safeNum(l.priorPendingApprovedRequests),
+      isNonPo ? 0 : safeNum(l.valueBeforeGst),
+      isNonPo ? 0 : safeNum(l.gstAmount),
+      isNonPo ? 0 : safeNum(l.totalValueInclGst),
+      isNonPo ? 0 : safeNum(l.adjustmentAmount),
+      isNonPo ? 0 : safeNum(l.previousPayments),
+      isNonPo ? 0 : safeNum(l.currentOutstanding),
+      isNonPo ? 0 : safeNum(l.priorPendingApprovedRequests),
       safeNum(l.requestedAmount),
-      safeNum(l.projectedOutstandingAfter),
+      isNonPo ? 0 : safeNum(l.projectedOutstandingAfter),
       l.remarks || '',
     ]);
   });
 
   if (pr.isAdvance) {
     detailRows.push([
+      'Advance',
+      meta.projectLabel,
+      meta.vendorLabel,
       'ADVANCE REQUEST',
       pr.requestDate,
       pr.purpose || 'Advance payment request (separate from PO outstanding)',
@@ -162,21 +215,28 @@ export function exportPaymentRequestToExcel(
     'TOTAL',
     '',
     '',
+    '',
+    '',
+    '',
     0, 0, 0, 0, 0, 0, 0, 0, 0, '',
   ]);
 
   const wsDetails = XLSX.utils.aoa_to_sheet(detailRows);
   const totalExcelRow = lastDataRow + 1;
 
-  // Replace Projected Outstanding column with formula and Total row with SUM formulas
+  // Replace Projected Outstanding column (O) with formula on PO rows only (0 on Without-PO rows)
   if (!pr.isAdvance && lines.length > 0) {
     for (let r = 2; r <= lastDataRow; r++) {
-      wsDetails[`L${r}`] = { t: 'n', f: `I${r}-K${r}`, v: lines[r - 2].projectedOutstandingAfter, z: INR_FMT };
+      const line = lines[r - 2];
+      const isNonPo = line.lineType === 'non_po';
+      wsDetails[`O${r}`] = isNonPo
+        ? { t: 'n', v: 0, z: INR_FMT }
+        : { t: 'n', f: `L${r}-N${r}`, v: line.projectedOutstandingAfter, z: INR_FMT };
     }
   }
-  const sumCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
+  const sumCols = ['G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
   sumCols.forEach((col, idx) => {
-    const colIdx = idx + 3;
+    const colIdx = idx + 6;
     const sumVal = detailRows.slice(1, lastDataRow).reduce((acc, row) => acc + safeNum(row[colIdx]), 0);
     wsDetails[`${col}${totalExcelRow}`] = {
       t: 'n',
@@ -185,8 +245,8 @@ export function exportPaymentRequestToExcel(
       z: INR_FMT,
     };
   });
-  applyColumnFormats(wsDetails, [3, 4, 5, 6, 7, 8, 9, 10, 11], 0);
-  setAutoColWidths(wsDetails, [18, 13, 30, 18, 15, 20, 14, 20, 22, 22, 18, 22, 24]);
+  applyColumnFormats(wsDetails, [6, 7, 8, 9, 10, 11, 12, 13, 14], 0);
+  setAutoColWidths(wsDetails, [13, 22, 22, 18, 13, 28, 18, 14, 20, 14, 19, 21, 21, 17, 21, 24]);
 
   // --- Sheet 1: Payment Request Summary ---
   const summaryAoA: Array<Array<string | number>> = [
@@ -195,21 +255,23 @@ export function exportPaymentRequestToExcel(
     [],
     ['Request Number', pr.requestNumber, 'Request Date', pr.requestDate || todayIsoDate()],
     ['Status (Document Only)', pr.status, 'Priority', pr.priority],
-    ['Project Code', project?.projectCode || '', 'Project Name', project?.projectName || ''],
-    ['Client Name', pr.clientName || project?.clientName || '', 'Required Payment Date', pr.requiredPaymentDate || ''],
-    ['Vendor / Payee Name', pr.vendorName, 'Vendor Contact', pr.vendorContact || ''],
-    ['Payment Method', pr.paymentMethod, 'GST Calculation Basis', basisLabel],
-    ['Request Type', pr.isAdvance ? 'Advance Payment Request (Separate from PO Outstanding)' : 'Against Purchase Order(s)', 'Requested By', pr.requestedBy || ''],
+    ['Project(s)', meta.projectLabel, 'Required Payment Date', pr.requiredPaymentDate || ''],
+    ['Client Name', meta.uniqueProjectIds.length === 1 ? (pr.clientName || projMap.get(meta.uniqueProjectIds[0])?.clientName || '') : 'Multiple / Direct', 'Vendor Contact', pr.vendorContact || ''],
+    ['Vendor / Payee(s)', meta.vendorLabel, 'Payment Method', pr.paymentMethod],
+    ['Request Breakdown', meta.typeSummary, 'GST Calculation Basis', basisLabel],
+    ['Request Type', pr.isAdvance ? 'Advance Payment Request (Separate from PO Outstanding)' : meta.nonPoCount > 0 && meta.poCount > 0 ? 'Mixed (PO + Without-PO Direct)' : meta.nonPoCount > 0 ? 'Without PO / Direct Request' : 'Against Purchase Order(s)', 'Requested By', pr.requestedBy || ''],
     ['Bank / Payment Details', pr.bankDetails || '', '', ''],
     ['Purpose', pr.purpose || '', '', ''],
     [],
     ['FINANCIAL SUMMARY (INR)', 'Amount (INR)', 'Notes'],
-    ['Total PO Value (Snapshot)', pr.totalPoValueSnapshot, pr.isAdvance ? 'N/A for Advance Request' : basisLabel],
-    ['Less: Actual Posted Payments Made', pr.totalPreviousPaymentsSnapshot, 'Posted manual payments allocated to PO(s)'],
-    ['Actual Current Outstanding (Before Request)', pr.totalOutstandingBeforeSnapshot, 'Actual balance before this request'],
-    ['Prior Pending / Approved Requests (Info Only)', pr.totalPriorPendingSnapshot, 'NOT deducted from actual outstanding'],
-    ['Amount Requested Now', pr.totalRequestedAmount, pr.isAdvance ? 'Advance amount requested' : 'Sum of PO-wise requested amounts'],
-    ['Projected Outstanding After Request', pr.totalProjectedAfterSnapshot, 'Projected balance IF this request is paid'],
+    ['Total PO Value (Snapshot)', totals.totalPoValue, pr.isAdvance || meta.poCount === 0 ? 'N/A (No PO lines)' : basisLabel],
+    ['Less: Actual Posted Payments Made', totals.totalPreviousPayments, 'Posted manual payments allocated to PO(s)'],
+    ['Actual Current Outstanding (Before Request)', totals.totalOutstandingBefore, 'Actual balance before this request (PO lines only)'],
+    ['Prior Pending / Approved Requests (Info Only)', totals.totalPriorPending, 'NOT deducted from actual outstanding'],
+    ['Requested Against PO(s)', totals.totalPoRequestedAmount, 'Sum of PO-based lines'],
+    ['Without-PO / Direct / Advance Requested', totals.totalNonPoAmount, pr.isAdvance ? 'Advance amount requested' : 'Excluded from PO outstanding math'],
+    ['TOTAL AMOUNT REQUESTED NOW', totals.totalRequestedAmount, 'Total payable requested on this sheet'],
+    ['Projected Outstanding After Request', totals.totalProjectedAfter, 'PO lines only: Outstd. Before − PO Requested'],
     [],
     ['Remarks', pr.remarks || ''],
     [],
@@ -224,33 +286,224 @@ export function exportPaymentRequestToExcel(
   if (!pr.isAdvance && lines.length > 0) {
     wsSummary['B15'] = {
       t: 'n',
-      f: pr.gstBasis === 'excl_gst' ? `'PO-wise Details'!D${totalExcelRow}+'PO-wise Details'!G${totalExcelRow}` : `'PO-wise Details'!F${totalExcelRow}+'PO-wise Details'!G${totalExcelRow}`,
-      v: pr.totalPoValueSnapshot,
+      f: pr.gstBasis === 'excl_gst' ? `'Line Details'!G${totalExcelRow}+'Line Details'!J${totalExcelRow}` : `'Line Details'!I${totalExcelRow}+'Line Details'!J${totalExcelRow}`,
+      v: totals.totalPoValue,
       z: INR_FMT,
     };
-    wsSummary['B16'] = { t: 'n', f: `'PO-wise Details'!H${totalExcelRow}`, v: pr.totalPreviousPaymentsSnapshot, z: INR_FMT };
-    wsSummary['B17'] = { t: 'n', f: `'PO-wise Details'!I${totalExcelRow}`, v: pr.totalOutstandingBeforeSnapshot, z: INR_FMT };
-    wsSummary['B18'] = { t: 'n', f: `'PO-wise Details'!J${totalExcelRow}`, v: pr.totalPriorPendingSnapshot, z: INR_FMT };
-    wsSummary['B19'] = { t: 'n', f: `'PO-wise Details'!K${totalExcelRow}`, v: pr.totalRequestedAmount, z: INR_FMT };
-    wsSummary['B20'] = { t: 'n', f: 'B17-B19', v: pr.totalProjectedAfterSnapshot, z: INR_FMT };
+    wsSummary['B16'] = { t: 'n', f: `'Line Details'!K${totalExcelRow}`, v: totals.totalPreviousPayments, z: INR_FMT };
+    wsSummary['B17'] = { t: 'n', f: `'Line Details'!L${totalExcelRow}`, v: totals.totalOutstandingBefore, z: INR_FMT };
+    wsSummary['B18'] = { t: 'n', f: `'Line Details'!M${totalExcelRow}`, v: totals.totalPriorPending, z: INR_FMT };
+    wsSummary['B19'] = { t: 'n', f: `SUMIF('Line Details'!A2:A${lastDataRow},"PO",'Line Details'!N2:N${lastDataRow})`, v: totals.totalPoRequestedAmount, z: INR_FMT };
+    wsSummary['B20'] = { t: 'n', f: `SUMIF('Line Details'!A2:A${lastDataRow},"Without PO",'Line Details'!N2:N${lastDataRow})`, v: totals.totalNonPoAmount, z: INR_FMT };
+    wsSummary['B21'] = { t: 'n', f: `'Line Details'!N${totalExcelRow}`, v: totals.totalRequestedAmount, z: INR_FMT };
+    wsSummary['B22'] = { t: 'n', f: 'B17-B19', v: totals.totalProjectedAfter, z: INR_FMT };
   } else {
-    [15, 16, 17, 18, 19, 20].forEach((rowNum) => {
+    [15, 16, 17, 18, 19, 20, 21, 22].forEach((rowNum) => {
       const cell = wsSummary[`B${rowNum}`];
       if (cell) cell.z = INR_FMT;
     });
   }
-  setAutoColWidths(wsSummary, [38, 24, 34, 26]);
+  setAutoColWidths(wsSummary, [40, 24, 38, 26]);
   wsSummary['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: 3 } },
     { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
     { s: { r: 10, c: 1 }, e: { r: 10, c: 3 } },
     { s: { r: 11, c: 1 }, e: { r: 11, c: 3 } },
-    { s: { r: 21, c: 1 }, e: { r: 21, c: 3 } },
+    { s: { r: 23, c: 1 }, e: { r: 23, c: 3 } },
   ];
 
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Payment Request Summary');
-  XLSX.utils.book_append_sheet(wb, wsDetails, 'PO-wise Details');
-  XLSX.writeFile(wb, `${sanitizeFileName(pr.requestNumber)}_${sanitizeFileName(pr.vendorName)}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, wsDetails, 'Line Details');
+  const fileLabel = meta.uniqueVendors.length > 1 ? 'Multi_Vendor' : meta.vendorLabel;
+  XLSX.writeFile(wb, `${sanitizeFileName(pr.requestNumber)}_${sanitizeFileName(fileLabel)}.xlsx`);
+}
+
+/**
+ * Exports multiple selected Payment Requests into a single Excel workbook:
+ * - Sheet 1: Batch Summary covering all selected requests with SUM totals
+ * - One sheet per selected request containing header details and full line items
+ */
+export function exportPaymentRequestsBatchToExcel(
+  prs: PaymentRequestRecord[],
+  projects: CommercialProject[],
+  settings: AppSettings
+): void {
+  if (prs.length === 0) return;
+  const projMap = new Map(projects.map((p) => [p.id, p]));
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>(['batch summary']);
+
+  const summaryRows: Array<Array<string | number>> = [
+    [`${settings.companyName || 'FitOutRate'} — BATCH PAYMENT REQUEST SUMMARY (${prs.length} Request${prs.length === 1 ? '' : 's'})`],
+    [`Generated: ${todayIsoDate()} · NOTE: Approval documents only — do NOT reduce PO outstanding until posted in Payment Register.`],
+    [],
+    [
+      'Request No.',
+      'Request Date',
+      'Project(s)',
+      'Vendor / Payee(s)',
+      'Breakdown',
+      'Status (Doc Only)',
+      'Priority',
+      'PO Value',
+      'Actual Paid',
+      'Actual Outstd.',
+      'PO Requested',
+      'Without-PO / Adv.',
+      'Total Requested',
+      'Projected After',
+    ],
+  ];
+
+  prs.forEach((pr) => {
+    const meta = getPaymentRequestDisplayMeta(pr, projects);
+    const lines = pr.isAdvance ? [] : pr.lines || [];
+    const totals = computePaymentRequestTotals(lines, pr.isAdvance, pr.advanceAmount, pr.gstBasis);
+    summaryRows.push([
+      pr.requestNumber,
+      pr.requestDate || '',
+      meta.projectLabel,
+      meta.vendorLabel,
+      meta.typeSummary,
+      pr.status,
+      pr.priority,
+      totals.totalPoValue,
+      totals.totalPreviousPayments,
+      totals.totalOutstandingBefore,
+      totals.totalPoRequestedAmount,
+      totals.totalNonPoAmount,
+      totals.totalRequestedAmount,
+      totals.totalProjectedAfter,
+    ]);
+  });
+
+  const firstDataRow = 5;
+  const lastDataRow = summaryRows.length;
+  const totalRowNum = lastDataRow + 1;
+  summaryRows.push(['TOTAL', '', '', '', '', '', '', 0, 0, 0, 0, 0, 0, 0]);
+  const wsBatch = XLSX.utils.aoa_to_sheet(summaryRows);
+  ['H', 'I', 'J', 'K', 'L', 'M', 'N'].forEach((col, idx) => {
+    const colIdx = idx + 7;
+    const sumVal = summaryRows.slice(4, lastDataRow).reduce((a, r) => a + safeNum(r[colIdx]), 0);
+    wsBatch[`${col}${totalRowNum}`] = {
+      t: 'n',
+      f: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`,
+      v: sumVal,
+      z: INR_FMT,
+    };
+  });
+  applyColumnFormats(wsBatch, [7, 8, 9, 10, 11, 12, 13], 3);
+  setAutoColWidths(wsBatch, [16, 13, 24, 24, 19, 14, 10, 16, 16, 16, 16, 16, 17, 16]);
+  wsBatch['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 13 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 13 } },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsBatch, 'Batch Summary');
+
+  // Individual sheet per request
+  prs.forEach((pr) => {
+    const meta = getPaymentRequestDisplayMeta(pr, projects);
+    const lines = pr.isAdvance ? [] : pr.lines || [];
+    const totals = computePaymentRequestTotals(lines, pr.isAdvance, pr.advanceAmount, pr.gstBasis);
+    const basisLabel =
+      pr.gstBasis === 'incl_gst' ? 'Including GST' : 'Before GST';
+
+    const rows: Array<Array<string | number>> = [
+      [`PAYMENT REQUEST — ${pr.requestNumber}`, '', '', '', '', '', '', '', '', '', '', ''],
+      ['Date', pr.requestDate || '', 'Status', pr.status, 'Priority', pr.priority, 'GST Basis', basisLabel, 'Method', pr.paymentMethod, 'Required By', pr.requiredPaymentDate || ''],
+      ['Project(s)', meta.projectLabel, 'Vendor(s)', meta.vendorLabel, 'Breakdown', meta.typeSummary, 'Requested By', pr.requestedBy || '', 'Bank Details', pr.bankDetails || '', '', ''],
+      ['Purpose', pr.purpose || '', '', '', '', '', '', '', '', '', '', ''],
+      [],
+      ['Type', 'Project', 'Vendor / Payee', 'PO / Ref No.', 'Date', 'Description', 'Before GST', 'Incl. GST', 'Paid (Posted)', 'Actual Outstd.', 'Requested Now', 'Projected After / Remarks'],
+    ];
+
+    const lineStartRow = rows.length + 1;
+    if (pr.isAdvance) {
+      rows.push([
+        'Advance',
+        meta.projectLabel,
+        meta.vendorLabel,
+        'ADVANCE',
+        pr.requestDate || '',
+        pr.purpose || 'Advance payment request',
+        0,
+        0,
+        0,
+        0,
+        safeNum(pr.advanceAmount || pr.totalRequestedAmount),
+        pr.remarks || '',
+      ]);
+    } else {
+      lines.forEach((l) => {
+        const isNonPo = l.lineType === 'non_po';
+        const lineProjId = l.projectId || (isNonPo ? '' : pr.projectId);
+        const lineProjName =
+          l.projectName || (lineProjId ? projMap.get(lineProjId)?.projectName || '' : '') || (isNonPo ? 'General' : meta.projectLabel);
+        rows.push([
+          isNonPo ? 'Without PO' : 'PO',
+          lineProjName,
+          l.vendorName || pr.vendorName || '',
+          l.poNumber || (isNonPo ? 'Without PO' : ''),
+          l.poDate || '',
+          l.description || '',
+          isNonPo ? 0 : safeNum(l.valueBeforeGst),
+          isNonPo ? 0 : safeNum(l.totalValueInclGst + l.adjustmentAmount),
+          isNonPo ? 0 : safeNum(l.previousPayments),
+          isNonPo ? 0 : safeNum(l.currentOutstanding),
+          safeNum(l.requestedAmount),
+          isNonPo ? (l.remarks || '—') : safeNum(l.projectedOutstandingAfter),
+        ]);
+      });
+    }
+
+    const lineEndRow = rows.length;
+    const totRow = lineEndRow + 1;
+    rows.push(['TOTAL', '', '', '', '', `${meta.typeSummary}`, totals.totalPoValue, 0, totals.totalPreviousPayments, totals.totalOutstandingBefore, totals.totalRequestedAmount, totals.totalProjectedAfter]);
+    rows.push([]);
+    rows.push(['Remarks', pr.remarks || '']);
+    rows.push(['Prepared By', pr.preparedBy || settings.defaultPreparedBy || '', 'Checked By', pr.checkedBy || '', 'Approved By', pr.approvedBy || '']);
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ['G', 'H', 'I', 'J', 'K'].forEach((col, idx) => {
+      const colIdx = idx + 6;
+      const sumVal = rows.slice(lineStartRow - 1, lineEndRow).reduce((a, r) => a + safeNum(r[colIdx]), 0);
+      ws[`${col}${totRow}`] = {
+        t: 'n',
+        f: `SUM(${col}${lineStartRow}:${col}${lineEndRow})`,
+        v: sumVal,
+        z: INR_FMT,
+      };
+    });
+    for (let r = lineStartRow - 1; r < lineEndRow; r++) {
+      [6, 7, 8, 9, 10].forEach((c) => {
+        const cell = ws[XLSX.utils.encode_cell({ r, c })];
+        if (cell && typeof cell.v === 'number') {
+          cell.t = 'n';
+          cell.z = INR_FMT;
+        }
+      });
+      const lastCell = ws[XLSX.utils.encode_cell({ r, c: 11 })];
+      if (lastCell && typeof lastCell.v === 'number') {
+        lastCell.t = 'n';
+        lastCell.z = INR_FMT;
+      }
+    }
+    const totProjCell = ws[`L${totRow}`];
+    if (totProjCell) {
+      totProjCell.t = 'n';
+      totProjCell.z = INR_FMT;
+    }
+    setAutoColWidths(ws, [13, 21, 21, 17, 12, 26, 15, 16, 15, 16, 16, 18]);
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 11 } },
+      { s: { r: 3, c: 1 }, e: { r: 3, c: 11 } },
+    ];
+
+    const sheetName = makeUniqueSheetName(pr.requestNumber, usedNames);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  });
+
+  XLSX.writeFile(wb, `Payment_Requests_Batch_${prs.length}_${todayIsoDate()}.xlsx`);
 }
 
 export function exportProjectsToExcel(
@@ -478,6 +731,7 @@ export function exportOtherCostsToExcel(
     'Category',
     'Description',
     'Vendor / Payee',
+    'Paid By',
     'Amount Before GST',
     'GST Amount',
     'Total Amount',
@@ -499,6 +753,7 @@ export function exportOtherCostsToExcel(
       c.category,
       c.description,
       c.vendorName,
+      c.paidBy || '',
       c.amountBeforeGst,
       c.gstAmount,
       c.totalAmount,
@@ -516,10 +771,150 @@ export function exportOtherCostsToExcel(
   }
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  applyColumnFormats(ws, [7, 8, 9], 0);
-  setAutoColWidths(ws, [14, 12, 14, 24, 14, 28, 20, 16, 14, 16, 14, 15, 15, 16, 24]);
+  applyColumnFormats(ws, [8, 9, 10], 0);
+  setAutoColWidths(ws, [14, 12, 14, 24, 14, 28, 20, 18, 16, 14, 16, 14, 15, 15, 16, 24]);
   XLSX.utils.book_append_sheet(wb, ws, 'Other Project Costs');
   XLSX.writeFile(wb, `FitOutRate_Other_Costs_${todayIsoDate()}.xlsx`);
+}
+
+export function exportPettyCashToExcel(
+  entries: PettyCashEntry[],
+  otherCosts: OtherProjectCost[],
+  projects: CommercialProject[],
+  options: {
+    costBasis?: GstCostBasis;
+    holderFilter?: string | 'All';
+    projectId?: string | 'All';
+  } = {}
+): void {
+  const projMap = new Map(projects.map((p) => [p.id, p]));
+  const costBasis = options.costBasis ?? 'incl_gst';
+  const projectId = options.projectId ?? 'All';
+  const holderFilter = options.holderFilter ?? 'All';
+  const holderKey = holderFilter !== 'All' ? normalizePersonKey(holderFilter) : null;
+
+  const portfolio = computePettyCashBalances(entries, otherCosts, { costBasis, projectId });
+  const visibleHolders = holderKey
+    ? portfolio.holders.filter((h) => h.holderKey === holderKey)
+    : portfolio.holders;
+
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Balances by Person
+  const balRows: Array<Array<string | number>> = [
+    [
+      'Name (Paid By / Custodian)',
+      'Cash Received',
+      'Cash Returned',
+      'Adjustments',
+      `Spent (Other Costs - ${costBasis === 'incl_gst' ? 'Incl. GST' : 'Excl. GST'})`,
+      'Closing Balance',
+      'Ledger Entries',
+      'Mapped Cost Entries',
+      'Last Activity',
+    ],
+  ];
+  visibleHolders.forEach((h) => {
+    balRows.push([
+      h.holderName,
+      h.cashReceived,
+      h.cashReturned,
+      h.adjustments,
+      h.spentFromOtherCosts,
+      h.balance,
+      h.entryCount,
+      h.costCount,
+      h.lastActivityDate,
+    ]);
+  });
+  const wsBal = XLSX.utils.aoa_to_sheet(balRows);
+  applyColumnFormats(wsBal, [1, 2, 3, 4, 5], 0);
+  setAutoColWidths(wsBal, [24, 16, 16, 14, 24, 16, 14, 18, 14]);
+  XLSX.utils.book_append_sheet(wb, wsBal, 'Balances by Person');
+
+  // Sheet 2: Petty Cash Ledger Entries
+  const filteredEntries = entries.filter((e) => {
+    if (projectId !== 'All' && e.projectId !== projectId) return false;
+    if (holderKey && normalizePersonKey(e.holderName) !== holderKey) return false;
+    return true;
+  });
+  const entryRows: Array<Array<string | number>> = [
+    [
+      'Ref',
+      'Date',
+      'Name (Holder)',
+      'Entry Type',
+      'Project',
+      'Method',
+      'Reference / Voucher',
+      'Description',
+      'Amount',
+      'Cash Flow Effect',
+      'Remarks',
+    ],
+  ];
+  filteredEntries.forEach((e) => {
+    entryRows.push([
+      e.entryRef,
+      e.entryDate,
+      e.holderName,
+      e.entryType,
+      e.projectId ? projMap.get(e.projectId)?.projectName || '' : '',
+      e.method,
+      e.referenceRef,
+      e.description,
+      e.amount,
+      getPettyCashEntryDelta(e),
+      e.remarks,
+    ]);
+  });
+  const wsEntries = XLSX.utils.aoa_to_sheet(entryRows);
+  applyColumnFormats(wsEntries, [8, 9], 0);
+  setAutoColWidths(wsEntries, [12, 12, 20, 14, 22, 14, 18, 28, 14, 16, 24]);
+  XLSX.utils.book_append_sheet(wb, wsEntries, 'Petty Cash Entries');
+
+  // Sheet 3: Combined Running Statement
+  const statement = buildPettyCashStatement(entries, otherCosts, {
+    costBasis,
+    projectId,
+    holderFilter,
+  });
+  const stRows: Array<Array<string | number>> = [
+    [
+      'Date',
+      'Ref',
+      'Source',
+      'Name',
+      'Type',
+      'Project',
+      'Description',
+      'Ref / Vendor',
+      'Cash In (+)',
+      'Cash Out (-)',
+      'Running Balance',
+    ],
+  ];
+  statement.forEach((r) => {
+    stRows.push([
+      r.date,
+      r.ref,
+      r.source === 'ledger' ? 'Petty Cash' : 'Other Project Cost',
+      r.holderName,
+      r.typeLabel,
+      r.projectId ? projMap.get(r.projectId)?.projectName || '' : '',
+      r.description,
+      r.referenceRef,
+      r.inflow,
+      r.outflow,
+      r.runningBalance,
+    ]);
+  });
+  const wsSt = XLSX.utils.aoa_to_sheet(stRows);
+  applyColumnFormats(wsSt, [8, 9, 10], 0);
+  setAutoColWidths(wsSt, [12, 12, 18, 20, 20, 22, 28, 20, 14, 14, 16]);
+  XLSX.utils.book_append_sheet(wb, wsSt, 'Running Statement');
+
+  XLSX.writeFile(wb, `FitOutRate_Petty_Cash_Ledger_${todayIsoDate()}.xlsx`);
 }
 
 export function exportCommercialSummaryWorkbook(
@@ -669,6 +1064,7 @@ export const COMMERCIAL_IMPORT_SCHEMAS: Record<CommercialImportEntity, Commercia
     { key: 'category', label: 'Category', aliases: ['category', 'head', 'type'] },
     { key: 'description', label: 'Description', required: true, aliases: ['description', 'particulars', 'item'] },
     { key: 'vendorName', label: 'Vendor / Payee', aliases: ['vendor', 'vendor name', 'payee', 'party'] },
+    { key: 'paidBy', label: 'Paid By (Petty Cash)', aliases: ['paid by', 'custodian', 'spent by', 'handled by', 'person'] },
     { key: 'amountBeforeGst', label: 'Amount Before GST', required: true, aliases: ['amount before gst', 'before gst', 'amount', 'base amount'] },
     { key: 'gstAmount', label: 'GST Amount', aliases: ['gst amount', 'gst', 'tax'] },
     { key: 'entryType', label: 'Entry Type', aliases: ['entry type', 'classification'] },
@@ -971,6 +1367,7 @@ export function buildCommercialImportPreview(
       category,
       description: desc,
       vendorName: String(getVal(row, 'vendorName') ?? '').trim(),
+      paidBy: String(getVal(row, 'paidBy') ?? '').trim() || undefined,
       amountBeforeGst: before,
       gstAmount: gst,
       totalAmount: before + gst,

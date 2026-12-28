@@ -282,11 +282,13 @@ export const RateAnalysisBuilderView: React.FC = () => {
     }
   }, [sourceRecord]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keep linked library rows in the active draft live-synced even while editing
+  // Keep linked library metadata (spec, make, unit, GST, wastage) live-synced while preserving
+  // snapshotted row rates so changed library prices remain flagged until explicitly refreshed.
   useEffect(() => {
     if (!draft) return;
     const res = syncAnalysesWithLibraries([draft], materials, labour, customColumns, {
       syncWastage: true,
+      syncRate: false,
       timestamp: draft.updatedAt,
     });
     if (res.changedAnalyses.length > 0) {
@@ -294,6 +296,7 @@ export const RateAnalysisBuilderView: React.FC = () => {
         if (!prev) return prev;
         const inner = syncAnalysesWithLibraries([prev], materials, labour, customColumns, {
           syncWastage: true,
+          syncRate: false,
           timestamp: prev.updatedAt,
         });
         return inner.changedAnalyses[0] || prev;

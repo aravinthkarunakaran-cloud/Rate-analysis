@@ -368,24 +368,40 @@ export const MasterRegisterView: React.FC = () => {
         </div>
       </div>
 
-      {(staleOnly || outdatedEntries.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-slate-700">
-            <input
-              type="checkbox"
-              checked={staleOnly}
-              onChange={(e) => {
-                setStaleOnly(e.target.checked);
-                setPage(1);
-              }}
-              className="accent-amber-700"
-            />
-            <span>
-              Show only analyses with changed library rates ({outdatedEntries.length})
-            </span>
-          </label>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <label
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 ${
+            staleOnly
+              ? 'border-amber-500 bg-amber-50 font-medium text-amber-900'
+              : outdatedEntries.length > 0
+                ? 'border-amber-300 bg-amber-50/60 text-amber-900'
+                : 'border-slate-200 bg-white text-slate-600'
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={staleOnly}
+            onChange={(e) => {
+              setStaleOnly(e.target.checked);
+              setPage(1);
+            }}
+            className="accent-amber-700"
+          />
+          <span>
+            Outdated rates only ({outdatedEntries.length})
+          </span>
+        </label>
+        {outdatedEntries.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setRateUpdateEntries(outdatedEntries)}
+            className="inline-flex items-center gap-1 font-medium text-amber-800 hover:underline"
+          >
+            <RefreshCw className="h-3 w-3" />
+            Compare old vs new prices ({totalStaleRows} row{totalStaleRows === 1 ? '' : 's'})
+          </button>
+        )}
+      </div>
 
       {/* Bulk selection bar */}
       {selectedCount > 0 && (

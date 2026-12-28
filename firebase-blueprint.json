@@ -242,6 +242,7 @@
         "category": { "type": "string", "enum": ["Labour", "Transport", "Equipment", "Site Expenses", "Design", "Subcontract", "Other"] },
         "description": { "type": "string", "maxLength": 1000 },
         "vendorName": { "type": "string", "maxLength": 200 },
+        "paidBy": { "type": "string", "maxLength": 120 },
         "amountBeforeGst": { "type": "number" },
         "gstAmount": { "type": "number" },
         "totalAmount": { "type": "number" },
@@ -294,6 +295,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "id", "requestNumber", "projectId", "vendorName", "priority", "status", "isAdvance", "gstBasis", "totalRequestedAmount", "createdAt", "updatedAt"]
+    },
+    "PettyCashEntry": {
+      "title": "PettyCashEntry",
+      "description": "Petty cash ledger transaction (Received, Returned, or Adjustment) mapped to OtherProjectCost records via holderName/paidBy.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "entryRef": { "type": "string", "maxLength": 80 },
+        "entryDate": { "type": "string", "maxLength": 32 },
+        "holderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entryType": { "type": "string", "enum": ["Received", "Returned", "Adjustment"] },
+        "amount": { "type": "number" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "method": { "type": "string", "enum": ["Bank Transfer", "NEFT", "RTGS", "IMPS", "Cheque", "Cash", "Other"] },
+        "referenceRef": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "entryRef", "holderName", "entryType", "amount", "method", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -336,6 +359,10 @@
     "/workspaces/{userId}/paymentRequests/{requestId}": {
       "schema": { "$ref": "PaymentRequestRecord" },
       "description": "Owner-scoped payment request sheet records."
+    },
+    "/workspaces/{userId}/pettyCashEntries/{entryId}": {
+      "schema": { "$ref": "PettyCashEntry" },
+      "description": "Owner-scoped petty cash ledger records."
     },
     "/workspaces/{userId}/customColumns/{columnId}": {
       "schema": { "$ref": "CustomColumnDefinition" },

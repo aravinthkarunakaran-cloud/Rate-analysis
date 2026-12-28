@@ -1,5 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, FileSpreadsheet, FileText, Info } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  Plus,
+  PlusCircle,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import { Modal } from './Modal';
 import { useApp } from '../../context/AppContext';
 import type {
@@ -11,9 +21,11 @@ import type {
   PaymentRequestStatus,
 } from '../../types';
 import {
+  buildNonPoPaymentRequestLine,
   buildPaymentRequestLineFromPo,
   computePaymentRequestTotals,
   generateSequentialCode,
+  getPaymentRequestDisplayMeta,
   PAYMENT_REQUEST_METHODS,
   PAYMENT_REQUEST_STATUSES,
   safeNum,
@@ -50,6 +62,10 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
   } = useApp();
 
   const defaultBasis: GstCostBasis = settings.defaultPaymentRequestBasis || 'incl_gst';
+  const projMap = useMemo(
+    () => new Map(commercialProjects.map((p) => [p.id, p])),
+    [commercialProjects]
+  );
 
   const [requestNumber, setRequestNumber] = useState('');
   const [requestDate, setRequestDate] = useState(todayIsoDate());
@@ -76,14 +92,35 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Hydrate modal on open
+  // PO picker filters (independent of header so users can mix multiple projects/vendors)
+  const [poPickerProjectFilter, setPoPickerProjectFilter] = useState<string>('All');
+  const [poPickerVendorFilter, setPoPickerVendorFilter] = useState<string>('All');
+  const [poPickerSearch, setPoPickerSearch] = useState('');
+
+  // Guard hydration so live context updates (e.g. during Save & Add Another) don't wipe form state
+  const wasOpenRef = useRef(false);
+  const hydratedIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      hydratedIdRef.current = null;
+      return;
+    }
+    const currentKey = existingRequest?.id || '__new__';
+    if (wasOpenRef.current && hydratedIdRef.current === currentKey) {
+      return;
+    }
+    wasOpenRef.current = true;
+    hydratedIdRef.current = currentKey;
     setError('');
+    setPoPickerSearch('');
+    setPoPickerVendorFilter('All');
+
     if (existingRequest) {
       setRequestNumber(existingRequest.requestNumber);
       setRequestDate(existingRequest.requestDate || todayIsoDate());
-      setProjectId(existingRequest.projectId);
+      setProjectId(existingRequest.projectId === 'general' ? '' : existingRequest.projectId);
       setVendorName(existingRequest.vendorName);
       setVendorContact(existingRequest.vendorContact || '');
       setRequestedBy(existingRequest.requestedBy || '');
@@ -100,8 +137,12 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
       setIsAdvance(existingRequest.isAdvance);
       setAdvanceAmount(existingRequest.advanceAmount || 0);
       setGstBasis(existingRequest.gstBasis);
-      setSelectedPoIds((existingRequest.lines || []).map((l) => l.poId));
-      setLines(existingRequest.lines || []);
+      const existingLines = existingRequest.lines || [];
+      setSelectedPoIds(
+        existingLines.filter((l) => l.lineType !== 'non_po').map((l) => l.poId)
+      );
+      setLines(existingLines);
+      setPoPickerProjectFilter('All');
       setOverOutstandingConfirmed(Boolean(existingRequest.overOutstandingConfirmed));
       return;
     }
@@ -109,9 +150,18 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     const seededPos = (initialPoIds || [])
       .map((id) => purchaseOrders.find((p) => p.id === id))
       .filter((p): p is NonNullable<typeof p> => Boolean(p));
+    const uniqueSeedProjIds = Array.from(new Set(seededPos.map((p) => p.projectId)));
+    const uniqueSeedVendors = Array.from(
+      new Set(seededPos.map((p) => p.vendorName.trim()).filter(Boolean))
+    );
     const initProj =
       seededPos[0]?.projectId || initialProjectId || commercialProjects[0]?.id || '';
-    const initVendor = seededPos[0]?.vendorName || '';
+    const initVendor =
+      uniqueSeedVendors.length === 1
+        ? uniqueSeedVendors[0]
+        : uniqueSeedVendors.length > 1
+          ? `Multiple Vendors (${uniqueSeedVendors.length})`
+          : '';
 
     setRequestNumber(
       generateSequentialCode(
@@ -121,8 +171,9 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     );
     setRequestDate(todayIsoDate());
     setProjectId(initProj);
+    setPoPickerProjectFilter(uniqueSeedProjIds.length === 1 ? uniqueSeedProjIds[0] : 'All');
     setVendorName(initVendor);
-    setVendorContact(seededPos[0]?.vendorContact || '');
+    setVendorContact(uniqueSeedVendors.length === 1 ? seededPos[0]?.vendorContact || '' : '');
     setRequestedBy(settings.defaultPreparedBy || '');
     setRequiredPaymentDate('');
     setPriority('Normal');
@@ -151,7 +202,16 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
       setSelectedPoIds(seededPos.map((p) => p.id));
       setLines(
         seededPos.map((po) =>
-          buildPaymentRequestLineFromPo(po, payments, paymentRequests, defaultBasis)
+          buildPaymentRequestLineFromPo(
+            po,
+            payments,
+            paymentRequests,
+            defaultBasis,
+            undefined,
+            undefined,
+            '',
+            projMap.get(po.projectId)?.projectName || ''
+          )
         )
       );
     } else {
@@ -170,6 +230,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     paymentRequests,
     settings.defaultPreparedBy,
     defaultBasis,
+    projMap,
   ]);
 
   const selectedProject = useMemo(
@@ -177,51 +238,64 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     [commercialProjects, projectId]
   );
 
-  // Eligible POs for selected project (filtered to active non-cancelled POs)
-  const projectPos = useMemo(
-    () =>
-      purchaseOrders.filter(
-        (po) => po.projectId === projectId && po.status !== 'Cancelled'
-      ),
-    [purchaseOrders, projectId]
+  // All active non-cancelled POs across ALL projects
+  const activePos = useMemo(
+    () => purchaseOrders.filter((po) => po.status !== 'Cancelled'),
+    [purchaseOrders]
   );
 
-  const vendorOptions = useMemo(() => {
+  const allVendorOptions = useMemo(() => {
     const set = new Set<string>();
-    projectPos.forEach((p) => {
+    activePos.forEach((p) => {
       if (p.vendorName.trim()) set.add(p.vendorName.trim());
     });
-    return Array.from(set).sort();
-  }, [projectPos]);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [activePos]);
 
-  const matchingVendorPos = useMemo(() => {
-    if (!vendorName.trim()) return projectPos;
-    const v = vendorName.trim().toLowerCase();
-    return projectPos.filter((p) => p.vendorName.trim().toLowerCase() === v);
-  }, [projectPos, vendorName]);
+  const pickerVendorOptions = useMemo(() => {
+    const base =
+      poPickerProjectFilter === 'All'
+        ? activePos
+        : activePos.filter((p) => p.projectId === poPickerProjectFilter);
+    const set = new Set<string>();
+    base.forEach((p) => {
+      if (p.vendorName.trim()) set.add(p.vendorName.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [activePos, poPickerProjectFilter]);
+
+  const filteredPickerPos = useMemo(() => {
+    const q = poPickerSearch.trim().toLowerCase();
+    return activePos.filter((po) => {
+      if (poPickerProjectFilter !== 'All' && po.projectId !== poPickerProjectFilter) return false;
+      if (
+        poPickerVendorFilter !== 'All' &&
+        po.vendorName.trim().toLowerCase() !== poPickerVendorFilter.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (q) {
+        const pName = projMap.get(po.projectId)?.projectName || '';
+        const hit =
+          po.poNumber.toLowerCase().includes(q) ||
+          po.vendorName.toLowerCase().includes(q) ||
+          (po.description || '').toLowerCase().includes(q) ||
+          pName.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [activePos, poPickerProjectFilter, poPickerVendorFilter, poPickerSearch, projMap]);
 
   const togglePo = (poId: string) => {
     const po = purchaseOrders.find((p) => p.id === poId);
     if (!po) return;
     if (selectedPoIds.includes(poId)) {
       setSelectedPoIds((prev) => prev.filter((id) => id !== poId));
-      setLines((prev) => prev.filter((l) => l.poId !== poId));
+      setLines((prev) => prev.filter((l) => !(l.lineType !== 'non_po' && l.poId === poId)));
       return;
     }
-    // Enforce same project + vendor when consolidating multiple POs
-    if (selectedPoIds.length > 0) {
-      const first = purchaseOrders.find((p) => p.id === selectedPoIds[0]);
-      if (
-        first &&
-        (first.projectId !== po.projectId ||
-          first.vendorName.trim().toLowerCase() !== po.vendorName.trim().toLowerCase())
-      ) {
-        setError('Consolidated payment requests can only include POs from the same project and vendor.');
-        return;
-      }
-    }
     setError('');
-    if (!vendorName.trim()) setVendorName(po.vendorName);
     setSelectedPoIds((prev) => [...prev, poId]);
     setLines((prev) => [
       ...prev,
@@ -231,15 +305,44 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
         paymentRequests,
         gstBasis,
         undefined,
-        existingRequest?.id
+        existingRequest?.id,
+        '',
+        projMap.get(po.projectId)?.projectName || ''
       ),
     ]);
+  };
+
+  const addNonPoLine = () => {
+    setError('');
+    const defaultProj = projectId ? projMap.get(projectId) : undefined;
+    const defaultVendor =
+      vendorName.trim() && !vendorName.startsWith('Multiple ') ? vendorName.trim() : '';
+    setLines((prev) => [
+      ...prev,
+      buildNonPoPaymentRequestLine({
+        id: generateUid('nonpo'),
+        projectId: defaultProj?.id || '',
+        projectName: defaultProj?.projectName || '',
+        vendorName: defaultVendor,
+        referenceNo: 'Without PO',
+        date: requestDate || todayIsoDate(),
+        description: '',
+        requestedAmount: 0,
+        remarks: '',
+      }),
+    ]);
+  };
+
+  const removeLine = (lineId: string) => {
+    setSelectedPoIds((prev) => prev.filter((id) => id !== lineId));
+    setLines((prev) => prev.filter((l) => l.poId !== lineId));
   };
 
   const handleBasisChange = (nextBasis: GstCostBasis) => {
     setGstBasis(nextBasis);
     setLines((prev) =>
       prev.map((l) => {
+        if (l.lineType === 'non_po') return l;
         const po = purchaseOrders.find((p) => p.id === l.poId);
         if (!po) return l;
         return buildPaymentRequestLineFromPo(
@@ -249,29 +352,33 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           nextBasis,
           l.requestedAmount,
           existingRequest?.id,
-          l.remarks
+          l.remarks,
+          l.projectName || projMap.get(po.projectId)?.projectName || ''
         );
       })
     );
   };
 
-  const updateLineRequested = (poId: string, val: number) => {
+  const updateLineField = (lineId: string, patch: Partial<PaymentRequestLine>) => {
+    setLines((prev) =>
+      prev.map((l) => (l.poId === lineId ? { ...l, ...patch } : l))
+    );
+  };
+
+  const updateLineRequested = (lineId: string, val: number) => {
     const amount = Math.max(0, safeNum(val));
     setLines((prev) =>
       prev.map((l) =>
-        l.poId === poId
+        l.poId === lineId
           ? {
               ...l,
               requestedAmount: amount,
-              projectedOutstandingAfter: l.currentOutstanding - amount,
+              projectedOutstandingAfter:
+                l.lineType === 'non_po' ? 0 : l.currentOutstanding - amount,
             }
           : l
       )
     );
-  };
-
-  const updateLineRemark = (poId: string, text: string) => {
-    setLines((prev) => prev.map((l) => (l.poId === poId ? { ...l, remarks: text } : l)));
   };
 
   const totals = useMemo(
@@ -279,15 +386,40 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     [lines, isAdvance, advanceAmount, gstBasis]
   );
 
+  const liveMeta = useMemo(
+    () =>
+      getPaymentRequestDisplayMeta(
+        {
+          projectId,
+          vendorName,
+          isAdvance,
+          lines,
+        },
+        commercialProjects
+      ),
+    [projectId, vendorName, isAdvance, lines, commercialProjects]
+  );
+
   const buildRecord = (): PaymentRequestRecord => {
     const ts = nowIso();
+    const resolvedProjectId =
+      liveMeta.uniqueProjectIds[0] || projectId || 'general';
+    const resolvedClientName =
+      liveMeta.uniqueProjectIds.length === 1
+        ? projMap.get(liveMeta.uniqueProjectIds[0])?.clientName || selectedProject?.clientName || ''
+        : '';
+    const resolvedVendorName =
+      liveMeta.uniqueVendors.length > 1
+        ? `Multiple Vendors (${liveMeta.uniqueVendors.length})`
+        : vendorName.trim() || liveMeta.uniqueVendors[0] || 'Multiple / Direct';
+
     return {
       id: existingRequest?.id || generateUid('prq'),
       requestNumber: requestNumber.trim(),
       requestDate,
-      projectId,
-      clientName: selectedProject?.clientName || '',
-      vendorName: vendorName.trim(),
+      projectId: resolvedProjectId,
+      clientName: resolvedClientName,
+      vendorName: resolvedVendorName,
       vendorContact: vendorContact.trim(),
       requestedBy: requestedBy.trim(),
       requiredPaymentDate,
@@ -318,29 +450,29 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
   };
 
   const validate = (): boolean => {
-    if (!projectId) {
-      setError('Select a project.');
-      return false;
-    }
-    if (!vendorName.trim()) {
-      setError('Vendor / Payee Name is required.');
-      return false;
-    }
     if (!requestNumber.trim()) {
       setError('Request Number is required.');
       return false;
     }
+    if (isAdvance && !projectId) {
+      setError('Select a project for Advance Payment Request.');
+      return false;
+    }
+    if (isAdvance && !vendorName.trim()) {
+      setError('Vendor / Payee Name is required for Advance Payment Request.');
+      return false;
+    }
     if (!isAdvance && lines.length === 0) {
-      setError('Select at least one PO, or switch to Advance Payment Request.');
+      setError('Add at least one PO line or click "+ Add Line Without PO" (or switch to Advance Request).');
       return false;
     }
     if (totals.totalRequestedAmount <= 0) {
-      setError('Requested amount must be greater than zero.');
+      setError('Total requested amount must be greater than zero.');
       return false;
     }
     if (!isAdvance && totals.hasOverOutstandingLine && !overOutstandingConfirmed) {
       setError(
-        'One or more POs have Requested Amount greater than Actual Outstanding. Please confirm the warning checkbox below.'
+        'One or more PO lines have Requested Amount greater than Actual Outstanding. Please confirm the warning checkbox below.'
       );
       return false;
     }
@@ -359,15 +491,42 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     }
   };
 
+  const handleSaveAndAddAnother = async () => {
+    if (!validate()) return;
+    setSaving(true);
+    try {
+      const record = buildRecord();
+      await savePaymentRequest(record);
+      const nextCode = generateSequentialCode(
+        [...paymentRequests.map((r) => r.requestNumber), record.requestNumber],
+        'PRQ'
+      );
+      setRequestNumber(nextCode);
+      setSelectedPoIds([]);
+      setLines([]);
+      setPurpose('');
+      setRemarks('');
+      setAdvanceAmount(0);
+      setOverOutstandingConfirmed(false);
+      setVendorContact('');
+      setBankDetails('');
+      setVendorName('');
+      setError('');
+      pushToast(`Saved ${record.requestNumber}. Ready to create ${nextCode}.`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDownloadExcel = () => {
     if (!validate()) return;
-    exportPaymentRequestToExcel(buildRecord(), selectedProject, settings);
+    exportPaymentRequestToExcel(buildRecord(), commercialProjects, settings);
     pushToast(`Exported ${requestNumber} to Excel (.xlsx).`);
   };
 
   const handleDownloadPdf = () => {
     if (!validate()) return;
-    exportPaymentRequestPdf(buildRecord(), selectedProject, settings);
+    exportPaymentRequestPdf(buildRecord(), commercialProjects, settings);
     pushToast(`Exported ${requestNumber} to A4 PDF.`);
   };
 
@@ -376,8 +535,8 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
       open={open}
       onClose={onClose}
       title={existingRequest ? `Edit Payment Request — ${existingRequest.requestNumber}` : 'Create Payment Request Sheet'}
-      subtitle="Document preparation for Accounts / Management. Does NOT create payments or change PO balances."
-      maxWidth="max-w-5xl"
+      subtitle="Add multiple POs across any project or vendor, plus Without-PO direct lines, in one sheet or create multiple requests back-to-back."
+      maxWidth="max-w-6xl"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2 w-full">
           <div className="flex items-center gap-2">
@@ -396,7 +555,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
               <FileText className="h-3.5 w-3.5" /> Download PDF
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -404,6 +563,17 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
             >
               Cancel
             </button>
+            {!existingRequest && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSaveAndAddAnother}
+                className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3.5 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                Save & Add Another
+              </button>
+            )}
             <button
               type="button"
               disabled={saving}
@@ -423,7 +593,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           <span>
             <strong>Document Only:</strong> Marking a request as Submitted, Approved, or Paid will{' '}
             <strong>never</strong> reduce PO outstanding automatically. Record actual cash paid in the{' '}
-            <strong>Payment Register</strong>.
+            <strong>Payment Register</strong>. Without-PO lines stay separate from PO balances.
           </span>
         </div>
 
@@ -478,17 +648,15 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-slate-700">Project *</label>
+            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+              {isAdvance ? 'Project *' : 'Default Project (for new lines)'}
+            </label>
             <select
               value={projectId}
-              onChange={(e) => {
-                setProjectId(e.target.value);
-                setSelectedPoIds([]);
-                setLines([]);
-              }}
+              onChange={(e) => setProjectId(e.target.value)}
               className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
             >
-              <option value="">Select Project…</option>
+              <option value="">{isAdvance ? 'Select Project…' : 'General / Mixed Projects'}</option>
               {commercialProjects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.projectCode} — {p.projectName}
@@ -497,17 +665,19 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-[11px] font-medium text-slate-700">Vendor / Payee *</label>
+            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+              {isAdvance ? 'Vendor / Payee *' : 'Default Vendor / Payee'}
+            </label>
             <input
               list="pr-vendor-list"
               type="text"
               value={vendorName}
               onChange={(e) => setVendorName(e.target.value)}
-              placeholder="Enter or pick vendor"
+              placeholder={isAdvance ? 'Enter or pick vendor' : 'Auto from lines or enter default'}
               className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
             />
             <datalist id="pr-vendor-list">
-              {vendorOptions.map((v) => <option key={v} value={v} />)}
+              {allVendorOptions.map((v) => <option key={v} value={v} />)}
             </datalist>
           </div>
           <div>
@@ -543,7 +713,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
                 onChange={() => setIsAdvance(false)}
                 className="accent-teal-700"
               />
-              Against PO(s)
+              Multi-Project / Multi-PO / Without-PO Sheet
             </label>
             <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-800">
               <input
@@ -557,7 +727,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           </div>
           {!isAdvance && (
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-600">GST Basis:</span>
+              <span className="text-slate-600">PO GST Basis:</span>
               <select
                 value={gstBasis}
                 onChange={(e) => handleBasisChange(e.target.value as GstCostBasis)}
@@ -570,7 +740,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           )}
         </div>
 
-        {/* Advance Section OR PO Selection + Lines Table */}
+        {/* Advance Section OR Multi-Project PO Picker + Without-PO Lines Table */}
         {isAdvance ? (
           <div className="grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-white p-4 sm:grid-cols-2">
             <div>
@@ -592,23 +762,77 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            {/* PO Picker */}
-            <div className="rounded-md border border-slate-200 bg-white p-3">
-              <div className="mb-2 text-[11px] font-semibold text-slate-700">
-                Select POs for this request (same project & vendor)
+            {/* Multi-Project / Multi-Vendor PO Picker + Add Without-PO Button */}
+            <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-semibold text-slate-800">
+                    Add POs (across any project & vendor) or Without-PO direct lines
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Selected: <strong>{liveMeta.typeSummary}</strong> · {liveMeta.projectLabel} · {liveMeta.vendorLabel}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={addNonPoLine}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-600 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Line Without PO
+                </button>
               </div>
-              {matchingVendorPos.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  No active POs found for the selected project / vendor.
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <select
+                  value={poPickerProjectFilter}
+                  onChange={(e) => {
+                    setPoPickerProjectFilter(e.target.value);
+                    setPoPickerVendorFilter('All');
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                >
+                  <option value="All">All Projects ({commercialProjects.length})</option>
+                  {commercialProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.projectCode} — {p.projectName}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={poPickerVendorFilter}
+                  onChange={(e) => setPoPickerVendorFilter(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                >
+                  <option value="All">All Vendors ({pickerVendorOptions.length})</option>
+                  {pickerVendorOptions.map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </select>
+                <div className="relative">
+                  <Search className="absolute left-2 top-1.5 h-3 w-3 text-slate-400" />
+                  <input
+                    type="text"
+                    value={poPickerSearch}
+                    onChange={(e) => setPoPickerSearch(e.target.value)}
+                    placeholder="Filter PO#, vendor, project…"
+                    className="w-full rounded border border-slate-300 py-1 pl-6 pr-2 text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {filteredPickerPos.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No active POs match these filters. You can still click <strong>+ Add Line Without PO</strong> above.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {matchingVendorPos.map((po) => {
+                <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                  {filteredPickerPos.map((po) => {
                     const checked = selectedPoIds.includes(po.id);
+                    const pName = projMap.get(po.projectId)?.projectName || '';
                     return (
                       <label
                         key={po.id}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] ${
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-[10px] ${
                           checked
                             ? 'border-teal-700 bg-teal-50 font-medium text-teal-900'
                             : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -620,7 +844,11 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
                           onChange={() => togglePo(po.id)}
                           className="accent-teal-700"
                         />
-                        {po.poNumber} · {po.vendorName} ({formatCurrency(po.totalValueInclGst, settings)})
+                        <span className="font-semibold">{po.poNumber}</span>
+                        <span className="text-slate-500">· {pName || '—'} · {po.vendorName}</span>
+                        <span className="tabular-nums text-slate-600">
+                          ({formatCurrency(gstBasis === 'excl_gst' ? po.valueBeforeGst : po.totalValueInclGst, settings)})
+                        </span>
                       </label>
                     );
                   })}
@@ -628,72 +856,167 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
               )}
             </div>
 
-            {/* PO Lines Table */}
+            {/* Unified PO + Without-PO Lines Table */}
             {lines.length > 0 && (
               <div className="overflow-x-auto rounded-md border border-slate-200">
-                <table className="w-full min-w-[820px] border-collapse text-[11px]">
+                <table className="w-full min-w-[1080px] border-collapse text-[11px]">
                   <thead className="bg-slate-100 text-slate-700">
                     <tr>
-                      <th className="px-2.5 py-2 text-left font-semibold">PO No.</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">PO Value</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Paid (Posted)</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Actual Outstd.</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Prior Pending*</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Request Now</th>
-                      <th className="px-2.5 py-2 text-right font-semibold">Projected After</th>
-                      <th className="px-2.5 py-2 text-left font-semibold">Line Note</th>
+                      <th className="px-2 py-2 text-left font-semibold">Type</th>
+                      <th className="px-2 py-2 text-left font-semibold">Project</th>
+                      <th className="px-2 py-2 text-left font-semibold">Vendor / Payee</th>
+                      <th className="px-2 py-2 text-left font-semibold">PO / Ref No.</th>
+                      <th className="px-2 py-2 text-left font-semibold">Description</th>
+                      <th className="px-2 py-2 text-right font-semibold">PO Value</th>
+                      <th className="px-2 py-2 text-right font-semibold">Paid</th>
+                      <th className="px-2 py-2 text-right font-semibold">Actual Outstd.</th>
+                      <th className="px-2 py-2 text-right font-semibold">Request Now</th>
+                      <th className="px-2 py-2 text-right font-semibold">Proj. After</th>
+                      <th className="px-2 py-2 text-left font-semibold">Note</th>
+                      <th className="px-2 py-2 text-center font-semibold">Remove</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 bg-white">
                     {lines.map((l) => {
+                      const isNonPo = l.lineType === 'non_po';
                       const poVal =
                         gstBasis === 'excl_gst'
                           ? l.valueBeforeGst + l.adjustmentAmount
                           : l.totalValueInclGst + l.adjustmentAmount;
-                      const over = l.requestedAmount > l.currentOutstanding + 0.01;
+                      const over = !isNonPo && l.requestedAmount > l.currentOutstanding + 0.01;
                       return (
-                        <tr key={l.poId} className={over ? 'bg-red-50/40' : ''}>
-                          <td className="px-2.5 py-2 font-medium text-slate-900">
-                            {l.poNumber}
-                            {over && (
-                              <span className="ml-1 inline-flex items-center text-[10px] font-semibold text-red-700">
-                                <AlertTriangle className="mr-0.5 h-3 w-3" /> Exceeds
+                        <tr
+                          key={l.poId}
+                          className={
+                            over
+                              ? 'bg-red-50/40'
+                              : isNonPo
+                                ? 'bg-indigo-50/20'
+                                : ''
+                          }
+                        >
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            {isNonPo ? (
+                              <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-indigo-800">
+                                Without PO
+                              </span>
+                            ) : (
+                              <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-teal-800">
+                                PO
                               </span>
                             )}
                           </td>
-                          <td className="px-2.5 py-2 text-right tabular-nums text-slate-700">
-                            {formatCurrency(poVal, settings)}
+                          <td className="px-2 py-2">
+                            {isNonPo ? (
+                              <select
+                                value={l.projectId || ''}
+                                onChange={(e) => {
+                                  const pid = e.target.value;
+                                  updateLineField(l.poId, {
+                                    projectId: pid,
+                                    projectName: pid ? projMap.get(pid)?.projectName || '' : '',
+                                  });
+                                }}
+                                className="w-32 rounded border border-slate-300 bg-white px-1.5 py-1 text-[10.5px]"
+                              >
+                                <option value="">General</option>
+                                {commercialProjects.map((p) => (
+                                  <option key={p.id} value={p.id}>{p.projectName}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="text-slate-700">
+                                {l.projectName || (l.projectId ? projMap.get(l.projectId)?.projectName : '') || '—'}
+                              </span>
+                            )}
                           </td>
-                          <td className="px-2.5 py-2 text-right tabular-nums text-emerald-700">
-                            {formatCurrency(l.previousPayments, settings)}
+                          <td className="px-2 py-2">
+                            {isNonPo ? (
+                              <input
+                                type="text"
+                                list="pr-vendor-list"
+                                value={l.vendorName || ''}
+                                onChange={(e) => updateLineField(l.poId, { vendorName: e.target.value })}
+                                placeholder="Payee / Vendor"
+                                className="w-28 rounded border border-slate-300 px-1.5 py-1 text-[10.5px]"
+                              />
+                            ) : (
+                              <span className="text-slate-700">{l.vendorName || '—'}</span>
+                            )}
                           </td>
-                          <td className="px-2.5 py-2 text-right font-medium tabular-nums text-slate-900">
-                            {formatCurrency(l.currentOutstanding, settings)}
+                          <td className="px-2 py-2 font-medium text-slate-900">
+                            {isNonPo ? (
+                              <input
+                                type="text"
+                                value={l.poNumber}
+                                onChange={(e) => updateLineField(l.poId, { poNumber: e.target.value })}
+                                placeholder="Inv / Ref No."
+                                className="w-24 rounded border border-slate-300 px-1.5 py-1 text-[10.5px]"
+                              />
+                            ) : (
+                              <>
+                                {l.poNumber}
+                                {over && (
+                                  <span className="ml-1 inline-flex items-center text-[9.5px] font-semibold text-red-700">
+                                    <AlertTriangle className="mr-0.5 h-3 w-3" /> Exceeds
+                                  </span>
+                                )}
+                              </>
+                            )}
                           </td>
-                          <td className="px-2.5 py-2 text-right tabular-nums text-amber-700">
-                            {formatCurrency(l.priorPendingApprovedRequests, settings)}
+                          <td className="px-2 py-2">
+                            {isNonPo ? (
+                              <input
+                                type="text"
+                                value={l.description}
+                                onChange={(e) => updateLineField(l.poId, { description: e.target.value })}
+                                placeholder="Work / item description"
+                                className="w-36 rounded border border-slate-300 px-1.5 py-1 text-[10.5px]"
+                              />
+                            ) : (
+                              <span className="line-clamp-2 max-w-[150px] text-slate-600">{l.description || '—'}</span>
+                            )}
                           </td>
-                          <td className="px-2.5 py-2 text-right">
+                          <td className="px-2 py-2 text-right tabular-nums text-slate-700">
+                            {isNonPo ? '—' : formatCurrency(poVal, settings)}
+                          </td>
+                          <td className="px-2 py-2 text-right tabular-nums text-emerald-700">
+                            {isNonPo ? '—' : formatCurrency(l.previousPayments, settings)}
+                          </td>
+                          <td className="px-2 py-2 text-right font-medium tabular-nums text-slate-900">
+                            {isNonPo ? '—' : formatCurrency(l.currentOutstanding, settings)}
+                          </td>
+                          <td className="px-2 py-2 text-right">
                             <input
                               type="number"
                               min={0}
                               step="0.01"
                               value={l.requestedAmount}
                               onChange={(e) => updateLineRequested(l.poId, safeNum(e.target.value))}
-                              className="w-28 rounded border border-slate-300 px-2 py-1 text-right text-[11px] font-semibold tabular-nums focus:border-teal-700 focus:outline-none"
+                              className="w-24 rounded border border-slate-300 px-1.5 py-1 text-right text-[11px] font-semibold tabular-nums focus:border-teal-700 focus:outline-none"
                             />
                           </td>
-                          <td className="px-2.5 py-2 text-right tabular-nums text-slate-700">
-                            {formatCurrency(l.projectedOutstandingAfter, settings)}
+                          <td className="px-2 py-2 text-right tabular-nums text-slate-700">
+                            {isNonPo ? '—' : formatCurrency(l.projectedOutstandingAfter, settings)}
                           </td>
-                          <td className="px-2.5 py-2">
+                          <td className="px-2 py-2">
                             <input
                               type="text"
                               value={l.remarks}
-                              onChange={(e) => updateLineRemark(l.poId, e.target.value)}
-                              placeholder="Optional note"
-                              className="w-36 rounded border border-slate-200 px-2 py-1 text-[11px] focus:border-teal-700 focus:outline-none"
+                              onChange={(e) => updateLineField(l.poId, { remarks: e.target.value })}
+                              placeholder="Note"
+                              className="w-24 rounded border border-slate-200 px-1.5 py-1 text-[10.5px] focus:border-teal-700 focus:outline-none"
                             />
+                          </td>
+                          <td className="px-2 py-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => removeLine(l.poId)}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                              title="Remove line"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </td>
                         </tr>
                       );
@@ -720,7 +1043,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
                   className="mt-0.5 accent-red-700"
                 />
                 <span>
-                  I confirm that the requested amount intentionally exceeds the current actual outstanding PO balance (e.g. retention/advance/adjustment pending).
+                  I confirm that the requested amount on one or more PO line(s) intentionally exceeds the current actual outstanding PO balance.
                 </span>
               </label>
             )}
@@ -728,7 +1051,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
         )}
 
         {/* Totals Strip */}
-        <div className="grid grid-cols-2 gap-3 rounded-md border border-slate-200 bg-slate-900 p-3 text-white sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 rounded-md border border-slate-200 bg-slate-900 p-3 text-white sm:grid-cols-3 lg:grid-cols-6">
           <div>
             <div className="text-[10px] text-slate-400">PO Value ({gstBasis === 'incl_gst' ? 'Incl. GST' : 'Excl. GST'})</div>
             <div className="mt-0.5 text-xs font-semibold tabular-nums">{formatCurrency(totals.totalPoValue, settings)}</div>
@@ -742,11 +1065,15 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
             <div className="mt-0.5 text-xs font-semibold tabular-nums">{formatCurrency(totals.totalOutstandingBefore, settings)}</div>
           </div>
           <div>
-            <div className="text-[10px] text-teal-300">Requested Now</div>
+            <div className="text-[10px] text-indigo-300">Without-PO / Adv.</div>
+            <div className="mt-0.5 text-xs font-semibold tabular-nums text-indigo-200">{formatCurrency(totals.totalNonPoAmount, settings)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-teal-300">Total Requested Now</div>
             <div className="mt-0.5 text-sm font-bold tabular-nums text-teal-300">{formatCurrency(totals.totalRequestedAmount, settings)}</div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">Projected Outstd. After</div>
+            <div className="text-[10px] text-slate-400">Projected PO Outstd.</div>
             <div className="mt-0.5 text-xs font-semibold tabular-nums text-amber-300">{formatCurrency(totals.totalProjectedAfter, settings)}</div>
           </div>
         </div>
@@ -779,7 +1106,7 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
               type="text"
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
-              placeholder="e.g. Second tranche against plywood supply"
+              placeholder="e.g. Weekly batch vendor payment / site direct bills"
               className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
             />
           </div>
@@ -837,3 +1164,4 @@ export const PaymentRequestModal: React.FC<PaymentRequestModalProps> = ({
     </Modal>
   );
 };
+

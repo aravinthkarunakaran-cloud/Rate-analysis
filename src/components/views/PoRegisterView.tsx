@@ -170,16 +170,6 @@ export const PoRegisterView: React.FC = () => {
       .map((id) => purchaseOrders.find((p) => p.id === id))
       .filter((p): p is PurchaseOrder => Boolean(p) && p!.status !== 'Cancelled');
     if (chosen.length === 0) return;
-    const first = chosen[0];
-    const sameGroup = chosen.every(
-      (p) =>
-        p.projectId === first.projectId &&
-        p.vendorName.trim().toLowerCase() === first.vendorName.trim().toLowerCase()
-    );
-    if (!sameGroup) {
-      pushToast('Selected POs must belong to the same Project and Vendor for one consolidated Payment Request.', 'warning');
-      return;
-    }
     setPrPoIds(chosen.map((c) => c.id));
     setPrModalOpen(true);
   };
@@ -196,7 +186,7 @@ export const PoRegisterView: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Purchase Order (PO) Register</h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            Manual PO tracking — select multiple POs for the same project and vendor to raise a consolidated payment request.
+            Manual PO tracking — select one or more POs across any project or vendor to raise a combined payment request.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

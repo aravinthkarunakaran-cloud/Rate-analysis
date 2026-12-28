@@ -13,6 +13,7 @@ import {
   OtherProjectCost,
   PaymentRecord,
   PaymentRequestRecord,
+  PettyCashEntry,
   PurchaseOrder,
   QuoteRecord,
   QuoteStatus,
@@ -36,6 +37,7 @@ import {
   DEFAULT_MARKUP_RULES,
   DEFAULT_MATERIAL_WASTAGE_PCT,
   ensureDefaultTransportMarkup,
+  findStaleRows,
   getAnalysisWastageColId,
   getMaterialDefaultWastage,
   syncAnalysesWithLabour,
@@ -283,6 +285,7 @@ interface AppContextValue {
   payments: PaymentRecord[];
   otherCosts: OtherProjectCost[];
   paymentRequests: PaymentRequestRecord[];
+  pettyCashEntries: PettyCashEntry[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
   toasts: ToastMessage[];
@@ -366,6 +369,10 @@ interface AppContextValue {
   refreshPaymentRequestBalances: (id: string) => Promise<PaymentRequestRecord | null>;
   deletePaymentRequest: (id: string) => Promise<void>;
 
+  savePettyCashEntry: (record: PettyCashEntry, silent?: boolean) => Promise<PettyCashEntry>;
+  deletePettyCashEntry: (id: string) => Promise<void>;
+  bulkImportPettyCashEntries: (records: PettyCashEntry[]) => Promise<void>;
+
   // Custom Columns
   saveCustomColumn: (col: CustomColumnDefinition) => Promise<void>;
   deleteCustomColumn: (id: string, scope: CustomColumnScope) => Promise<void>;
@@ -399,6 +406,7 @@ const VALID_ROUTES: NavRoute[] = [
   'comm_pos',
   'comm_payments',
   'comm_costs',
+  'comm_petty_cash',
   'comm_outstanding',
   'comm_payment_requests',
   'comm_reports',
@@ -453,6 +461,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [otherCosts, setOtherCosts] = useState<OtherProjectCost[]>([]);
   const [paymentRequests, setPaymentRequests] = useState<PaymentRequestRecord[]>([]);
+  const [pettyCashEntries, setPettyCashEntries] = useState<PettyCashEntry[]>([]);
   const [customColumns, setCustomColumns] = useState<CustomColumnDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -471,6 +480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     payments,
     otherCosts,
     paymentRequests,
+    pettyCashEntries,
     customColumns,
     settings,
   });
@@ -484,6 +494,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     payments,
     otherCosts,
     paymentRequests,
+    pettyCashEntries,
     customColumns,
     settings,
   };
@@ -582,6 +593,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             payments: [],
             otherCosts: [],
             paymentRequests: [],
+            pettyCashEntries: [],
             customColumns: ATTACHED_CUSTOM_COLUMNS,
             settings: seededSettings,
           });
@@ -595,6 +607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPayments([]);
           setOtherCosts([]);
           setPaymentRequests([]);
+          setPettyCashEntries([]);
           setCustomColumns(ATTACHED_CUSTOM_COLUMNS);
           setSettings(seededSettings);
           setActiveAnalysisId((prev) => prev || ATTACHED_ANALYSES[0]?.id || null);
@@ -666,7 +679,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             finalMaterials,
             loaded.labour,
             finalColumns,
-            { syncWastage: true }
+            { syncWastage: true, syncRate: false }
           );
           if (bootSync.changedAnalyses.length > 0) {
             finalAnalyses = bootSync.analyses;
@@ -683,6 +696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPayments(loaded.payments || []);
           setOtherCosts(loaded.otherCosts || []);
           setPaymentRequests(loaded.paymentRequests || []);
+          setPettyCashEntries(loaded.pettyCashEntries || []);
           setCustomColumns(finalColumns);
           setSettings(finalSettings);
           setActiveAnalysisId((prev) =>
@@ -780,6 +794,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let gotFirstPay = false;
         let gotFirstOc = false;
         let gotFirstPr = false;
+        let gotFirstPc = false;
 
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
@@ -849,7 +864,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   items,
                   [],
                   localRef.current.customColumns,
-                  { syncWastage: true }
+                  { syncWastage: true, syncRate: false }
                 );
                 if (synced.changedAnalyses.length > 0) {
                   localRef.current = { ...localRef.current, analyses: synced.analyses };
@@ -873,7 +888,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   [],
                   items,
                   localRef.current.customColumns,
-                  { syncWastage: true }
+                  { syncWastage: true, syncRate: false }
                 );
                 if (synced.changedAnalyses.length > 0) {
                   localRef.current = { ...localRef.current, analyses: synced.analyses };
@@ -972,7 +987,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 localRef.current.materials,
                 localRef.current.labour,
                 localRef.current.customColumns,
-                { syncWastage: true }
+                { syncWastage: true, syncRate: false }
               );
               const nextAnalyses = synced.changedAnalyses.length > 0 ? synced.analyses : items;
               localRef.current = { ...localRef.current, analyses: nextAnalyses };
@@ -1057,6 +1072,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
           },
+          onPettyCashEntries: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstPc;
+            gotFirstPc = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.pettyCashEntries.length === 0) {
+              localRef.current = { ...localRef.current, pettyCashEntries: items };
+              setPettyCashEntries(items);
+              if (items.length > 0) {
+                void storageRepository.savePettyCashEntriesBulk(items).catch(() => {});
+              }
+            }
+          },
           onCustomColumns: (items) => {
             if (cancelled) return;
             localRef.current = { ...localRef.current, customColumns: items };
@@ -1068,7 +1095,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 localRef.current.materials,
                 localRef.current.labour,
                 items,
-                { syncWastage: true }
+                { syncWastage: true, syncRate: false }
               );
               if (synced.changedAnalyses.length > 0) {
                 localRef.current = { ...localRef.current, analyses: synced.analyses };
@@ -1239,6 +1266,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payments: localRef.current.payments,
         otherCosts: localRef.current.otherCosts,
         paymentRequests: localRef.current.paymentRequests,
+        pettyCashEntries: localRef.current.pettyCashEntries,
         customColumns: nextCols,
         settings: nextSettings,
       });
@@ -1320,6 +1348,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         {
           prevCode: existing?.materialCode,
           syncWastage: true,
+          syncRate: false,
           timestamp,
         }
       );
@@ -1373,15 +1402,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
         markSaved();
+        const outdatedCount = synced.analyses.filter(
+          (a) => findStaleRows(a, [finalRecord], []).length > 0
+        ).length;
         const syncSuffix =
           synced.changedAnalyses.length > 0
-            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            ? ` (metadata synced to ${synced.changedAnalyses.length} analysis(es))`
             : '';
-        pushToast(
-          existing
-            ? `Updated material ${finalRecord.materialCode}${syncSuffix}`
-            : `Added material ${finalRecord.materialCode} to library${syncSuffix}`
-        );
+        if (outdatedCount > 0) {
+          pushToast(
+            `Updated ${finalRecord.materialCode}. ${outdatedCount} rate analysis(es) now have outdated prices — review & update in Dashboard or Master Register.`,
+            'warning'
+          );
+        } else {
+          pushToast(
+            existing
+              ? `Updated material ${finalRecord.materialCode}${syncSuffix}`
+              : `Added material ${finalRecord.materialCode} to library${syncSuffix}`
+          );
+        }
         return finalRecord;
       } catch (err) {
         setSaveStatus('error');
@@ -1400,7 +1439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         records,
         [],
         localRef.current.customColumns,
-        { timestamp: nowIso() }
+        { syncWastage: true, syncRate: false, timestamp: nowIso() }
       );
       try {
         await storageRepository.saveMaterialsBulk(records);
@@ -1549,6 +1588,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prevCode: existing?.labourCode,
         prevTrade: existing?.trade,
         prevRateBasis: existing?.rateBasis,
+        syncRate: false,
         timestamp,
       });
 
@@ -1601,15 +1641,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
         markSaved();
+        const outdatedCount = synced.analyses.filter(
+          (a) => findStaleRows(a, [], [finalRecord]).length > 0
+        ).length;
         const syncSuffix =
           synced.changedAnalyses.length > 0
-            ? ` and synced ${synced.changedAnalyses.length} rate analysis(es)`
+            ? ` (metadata synced to ${synced.changedAnalyses.length} analysis(es))`
             : '';
-        pushToast(
-          existing
-            ? `Updated labour ${finalRecord.labourCode}${syncSuffix}`
-            : `Added labour ${finalRecord.labourCode} to library${syncSuffix}`
-        );
+        if (outdatedCount > 0) {
+          pushToast(
+            `Updated ${finalRecord.labourCode}. ${outdatedCount} rate analysis(es) now have outdated prices — review & update in Dashboard or Master Register.`,
+            'warning'
+          );
+        } else {
+          pushToast(
+            existing
+              ? `Updated labour ${finalRecord.labourCode}${syncSuffix}`
+              : `Added labour ${finalRecord.labourCode} to library${syncSuffix}`
+          );
+        }
         return finalRecord;
       } catch (err) {
         setSaveStatus('error');
@@ -1628,7 +1678,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [],
         records,
         localRef.current.customColumns,
-        { timestamp: nowIso() }
+        { syncWastage: true, syncRate: false, timestamp: nowIso() }
       );
       try {
         await storageRepository.saveLabourBulk(records);
@@ -2026,7 +2076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localRef.current.materials,
         localRef.current.labour,
         localRef.current.customColumns,
-        { syncWastage: true, timestamp }
+        { syncWastage: true, syncRate: true, timestamp }
       );
 
       if (synced.changedAnalyses.length === 0) {
@@ -2671,6 +2721,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [cloudUser, markSaved]
   );
 
+  const savePettyCashEntry = useCallback(
+    async (record: PettyCashEntry, silent = false): Promise<PettyCashEntry> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const updated: PettyCashEntry = {
+        ...record,
+        holderName: record.holderName.trim(),
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      await storageRepository.savePettyCashEntry(updated);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePettyCashEntry(wsId, cloudUser.uid, updated).catch(() => {});
+      }
+      setPettyCashEntries((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev
+              .map((x) => (x.id === updated.id ? updated : x))
+              .sort((a, b) => (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || ''))
+          : [updated, ...prev].sort((a, b) =>
+              (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || '')
+            );
+      });
+      markSaved();
+      if (!silent) pushToast(`Saved petty cash entry ${updated.entryRef}`);
+      return updated;
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deletePettyCashEntry = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deletePettyCashEntry(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deletePettyCashEntry(wsId, id).catch(() => {});
+      }
+      setPettyCashEntries((prev) => prev.filter((x) => x.id !== id));
+      markSaved();
+      pushToast('Petty cash entry deleted.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportPettyCashEntries = useCallback(
+    async (records: PettyCashEntry[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      await storageRepository.savePettyCashEntriesBulk(records);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.savePettyCashEntriesBulk(wsId, cloudUser.uid, records).catch(() => {});
+      }
+      setPettyCashEntries((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        records.forEach((r) => map.set(r.id, r));
+        return Array.from(map.values()).sort((a, b) =>
+          (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || '')
+        );
+      });
+      markSaved();
+    },
+    [cloudUser, markSaved]
+  );
+
   const savePaymentRequest = useCallback(
     async (record: PaymentRequestRecord, silent = false): Promise<PaymentRequestRecord> => {
       setSaveStatus('saving');
@@ -2936,6 +3054,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payments,
       otherCosts,
       paymentRequests,
+      pettyCashEntries,
       customColumns,
       settings,
     }),
@@ -2949,6 +3068,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payments,
       otherCosts,
       paymentRequests,
+      pettyCashEntries,
       customColumns,
       settings,
     ]
@@ -2964,6 +3084,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const incomingPayments = Array.isArray(payload.payments) ? payload.payments : [];
       const incomingCosts = Array.isArray(payload.otherCosts) ? payload.otherCosts : [];
       const incomingPrs = Array.isArray(payload.paymentRequests) ? payload.paymentRequests : [];
+      const incomingPc = Array.isArray(payload.pettyCashEntries) ? payload.pettyCashEntries : [];
 
       if (mode === 'replace') {
         const mergedSettings = { ...DEFAULT_SETTINGS, ...payload.settings, hasSeededSampleData: true };
@@ -2977,6 +3098,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           payments: incomingPayments,
           otherCosts: incomingCosts,
           paymentRequests: incomingPrs,
+          pettyCashEntries: incomingPc,
           customColumns: payload.customColumns,
           settings: mergedSettings,
         });
@@ -2991,6 +3113,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             payments: incomingPayments,
             otherCosts: incomingCosts,
             paymentRequests: incomingPrs,
+            pettyCashEntries: incomingPc,
             customColumns: payload.customColumns,
             settings: mergedSettings,
           });
@@ -3004,6 +3127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPayments(incomingPayments);
         setOtherCosts(incomingCosts);
         setPaymentRequests(incomingPrs);
+        setPettyCashEntries(incomingPc);
         setCustomColumns(payload.customColumns);
         setSettings(mergedSettings);
         setActiveAnalysisId(payload.analyses[0]?.id || null);
@@ -3029,6 +3153,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         incomingCosts.forEach((x) => { if (!ocMap.has(x.id)) ocMap.set(x.id, x); });
         const prMap = new Map(paymentRequests.map((x) => [x.id, x]));
         incomingPrs.forEach((x) => { if (!prMap.has(x.id)) prMap.set(x.id, x); });
+        const pcMap = new Map(pettyCashEntries.map((x) => [x.id, x]));
+        incomingPc.forEach((x) => { if (!pcMap.has(x.id)) pcMap.set(x.id, x); });
         const ccMap = new Map(customColumns.map((c) => [c.id, c]));
         payload.customColumns.forEach((c) => { if (!ccMap.has(c.id)) ccMap.set(c.id, c); });
 
@@ -3042,6 +3168,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           payments: Array.from(payMap.values()),
           otherCosts: Array.from(ocMap.values()),
           paymentRequests: Array.from(prMap.values()),
+          pettyCashEntries: Array.from(pcMap.values()),
           customColumns: Array.from(ccMap.values()),
           settings: { ...settings, hasSeededSampleData: true },
         };
@@ -3058,6 +3185,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPayments(merged.payments);
         setOtherCosts(merged.otherCosts);
         setPaymentRequests(merged.paymentRequests);
+        setPettyCashEntries(merged.pettyCashEntries);
         setCustomColumns(merged.customColumns);
         pushToast('Backup merged cleanly without overwriting existing records.');
       }
@@ -3073,6 +3201,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payments,
       otherCosts,
       paymentRequests,
+      pettyCashEntries,
       customColumns,
       settings,
       cloudUser,
@@ -3099,6 +3228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...payments.map((x) => firestoreRepository.deletePayment(wsId, x.id)),
         ...otherCosts.map((x) => firestoreRepository.deleteOtherCost(wsId, x.id)),
         ...paymentRequests.map((x) => firestoreRepository.deletePaymentRequest(wsId, x.id)),
+        ...pettyCashEntries.map((x) => firestoreRepository.deletePettyCashEntry(wsId, x.id)),
         ...customColumns.map((c) => firestoreRepository.deleteCustomColumn(wsId, c.id)),
       ]);
     }
@@ -3114,6 +3244,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPayments([]);
     setOtherCosts([]);
     setPaymentRequests([]);
+    setPettyCashEntries([]);
     setCustomColumns([]);
     setSettings(nextSettings);
     setActiveAnalysisId(null);
@@ -3132,6 +3263,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     payments,
     otherCosts,
     paymentRequests,
+    pettyCashEntries,
     customColumns,
     settings,
     markSaved,
@@ -3196,6 +3328,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payments,
         otherCosts,
         paymentRequests,
+        pettyCashEntries,
         customColumns,
         settings,
         toasts,
@@ -3244,6 +3377,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         duplicatePaymentRequest,
         refreshPaymentRequestBalances,
         deletePaymentRequest,
+        savePettyCashEntry,
+        deletePettyCashEntry,
+        bulkImportPettyCashEntries,
         saveCustomColumn,
         deleteCustomColumn,
         updateSettings,

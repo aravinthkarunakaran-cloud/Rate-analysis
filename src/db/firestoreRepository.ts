@@ -27,6 +27,7 @@ import {
   OtherProjectCost,
   PaymentRecord,
   PaymentRequestRecord,
+  PettyCashEntry,
   PurchaseOrder,
   QuoteCustomFieldValue,
   QuoteRecord,
@@ -460,6 +461,7 @@ function mapOtherCostDoc(id: string, d: Record<string, unknown>): OtherProjectCo
       : 'Site Expenses',
     description: String(d.description ?? ''),
     vendorName: String(d.vendorName ?? ''),
+    paidBy: typeof d.paidBy === 'string' && d.paidBy ? d.paidBy : undefined,
     amountBeforeGst: nonNeg(d.amountBeforeGst),
     gstAmount: nonNeg(d.gstAmount),
     totalAmount: nonNeg(d.totalAmount),
@@ -469,6 +471,39 @@ function mapOtherCostDoc(id: string, d: Record<string, unknown>): OtherProjectCo
       : 'Project Cost',
     linkedPoId:
       typeof d.linkedPoId === 'string' && d.linkedPoId ? d.linkedPoId : undefined,
+    remarks: String(d.remarks ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapPettyCashDoc(id: string, d: Record<string, unknown>): PettyCashEntry {
+  const validType: Array<PettyCashEntry['entryType']> = ['Received', 'Returned', 'Adjustment'];
+  const validMethod: Array<PettyCashEntry['method']> = [
+    'Bank Transfer',
+    'NEFT',
+    'RTGS',
+    'IMPS',
+    'Cheque',
+    'Cash',
+    'Other',
+  ];
+  const rawAmt = typeof d.amount === 'number' && Number.isFinite(d.amount) ? d.amount : 0;
+  return {
+    id,
+    entryRef: String(d.entryRef ?? ''),
+    entryDate: String(d.entryDate ?? ''),
+    holderName: String(d.holderName ?? ''),
+    entryType: validType.includes(String(d.entryType) as PettyCashEntry['entryType'])
+      ? (d.entryType as PettyCashEntry['entryType'])
+      : 'Received',
+    amount: rawAmt,
+    projectId: typeof d.projectId === 'string' && d.projectId ? d.projectId : undefined,
+    method: validMethod.includes(String(d.method) as PettyCashEntry['method'])
+      ? (d.method as PettyCashEntry['method'])
+      : 'Cash',
+    referenceRef: String(d.referenceRef ?? ''),
+    description: String(d.description ?? ''),
     remarks: String(d.remarks ?? ''),
     createdAt: tsToIso(d.createdAt),
     updatedAt: tsToIso(d.updatedAt),
@@ -767,6 +802,7 @@ function buildOtherCostPayload(
     category: validCat.includes(cost.category) ? cost.category : 'Site Expenses',
     description: clip(cost.description, 1000),
     vendorName: clip(cost.vendorName, 200),
+    paidBy: clip(cost.paidBy || '', 120),
     amountBeforeGst: nonNeg(cost.amountBeforeGst),
     gstAmount: nonNeg(cost.gstAmount),
     totalAmount: nonNeg(cost.totalAmount),
@@ -774,6 +810,43 @@ function buildOtherCostPayload(
     entryType: validEntry.includes(cost.entryType) ? cost.entryType : 'Project Cost',
     linkedPoId: cost.linkedPoId ? safeId(cost.linkedPoId) : '',
     remarks: clip(cost.remarks, 2000),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildPettyCashPayload(
+  ownerId: string,
+  entry: PettyCashEntry,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(entry.id);
+  const validType: Array<PettyCashEntry['entryType']> = ['Received', 'Returned', 'Adjustment'];
+  const validMethod: Array<PettyCashEntry['method']> = [
+    'Bank Transfer',
+    'NEFT',
+    'RTGS',
+    'IMPS',
+    'Cheque',
+    'Cash',
+    'Other',
+  ];
+  const entryType = validType.includes(entry.entryType) ? entry.entryType : 'Received';
+  const rawAmt = typeof entry.amount === 'number' && Number.isFinite(entry.amount) ? entry.amount : 0;
+  return {
+    ownerId,
+    id,
+    entryRef: clip(entry.entryRef || id, 80),
+    entryDate: clip(entry.entryDate, 32),
+    holderName: clip((entry.holderName || '').trim() || 'Unspecified', 120),
+    entryType,
+    amount: entryType === 'Adjustment' ? rawAmt : Math.max(0, rawAmt),
+    projectId: entry.projectId ? safeId(entry.projectId) : '',
+    method: validMethod.includes(entry.method) ? entry.method : 'Cash',
+    referenceRef: clip(entry.referenceRef, 120),
+    description: clip(entry.description, 1000),
+    remarks: clip(entry.remarks, 2000),
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
   };
@@ -869,6 +942,7 @@ export interface CloudListenersCallbacks {
   onPayments?: (items: PaymentRecord[]) => void;
   onOtherCosts?: (items: OtherProjectCost[]) => void;
   onPaymentRequests?: (items: PaymentRequestRecord[]) => void;
+  onPettyCashEntries?: (items: PettyCashEntry[]) => void;
   onCustomColumns: (items: CustomColumnDefinition[]) => void;
   onError: (msg: string) => void;
 }
@@ -1258,6 +1332,31 @@ export const firestoreRepository = {
             cb.onPaymentRequests?.(items);
           },
           (error) => console.warn('Payment requests listener notice:', error.message)
+        )
+      );
+    }
+
+    // Petty Cash Entries
+    if (cb.onPettyCashEntries) {
+      const pcPath = `${wsPath}/pettyCashEntries`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, pcPath), limit(1000)),
+          (snap) => {
+            const items = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${pcPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapPettyCashDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => (b.entryDate || b.updatedAt).localeCompare(a.entryDate || a.updatedAt));
+            cb.onPettyCashEntries?.(items);
+          },
+          (error) => console.warn('Petty cash listener notice:', error.message)
         )
       );
     }
@@ -1994,6 +2093,57 @@ export const firestoreRepository = {
     }
   },
 
+  async savePettyCashEntry(workspaceId: string, actorUid: string, item: PettyCashEntry): Promise<void> {
+    const sid = safeId(item.id);
+    const path = `workspaces/${workspaceId}/pettyCashEntries/${sid}`;
+    try {
+      const meta = await resolveDocMeta(path, actorUid);
+      const payload = buildPettyCashPayload(meta.ownerId, item, meta.isCreate, meta.createdAt);
+      if (meta.isCreate) await setDoc(doc(db, path), payload);
+      else {
+        const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+        void _o; void _i; void _c;
+        await updateDoc(doc(db, path), mutable);
+      }
+    } catch (error) {
+      console.warn('Petty cash cloud sync notice:', error);
+    }
+  },
+
+  async savePettyCashEntriesBulk(workspaceId: string, actorUid: string, items: PettyCashEntry[]): Promise<void> {
+    if (items.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        items.map((x) => resolveDocMeta(`${wsPath}/pettyCashEntries/${safeId(x.id)}`, actorUid))
+      );
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        items.slice(i, i + 400).forEach((x, offset) => {
+          const meta = metas[i + offset];
+          batch.set(
+            doc(db, wsPath, 'pettyCashEntries', safeId(x.id)),
+            buildPettyCashPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      console.warn('Petty cash bulk sync notice:', error);
+    }
+  },
+
+  async deletePettyCashEntry(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/pettyCashEntries/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      console.warn('Petty cash delete notice:', error);
+    }
+  },
+
   async uploadDatasetBatch(
     workspaceId: string,
     actorUid: string,
@@ -2008,6 +2158,7 @@ export const firestoreRepository = {
       payments?: PaymentRecord[];
       otherCosts?: OtherProjectCost[];
       paymentRequests?: PaymentRequestRecord[];
+      pettyCashEntries?: PettyCashEntry[];
       customColumns: CustomColumnDefinition[];
       settings: AppSettings;
     }
@@ -2047,8 +2198,9 @@ export const firestoreRepository = {
       const payList = payload.payments || [];
       const ocList = payload.otherCosts || [];
       const prList = payload.paymentRequests || [];
+      const pcList = payload.pettyCashEntries || [];
 
-      const [matMeta, labMeta, raMeta, qMeta, pMeta, poMeta, payMeta, ocMeta, prMeta, ccMeta] =
+      const [matMeta, labMeta, raMeta, qMeta, pMeta, poMeta, payMeta, ocMeta, prMeta, pcMeta, ccMeta] =
         await Promise.all([
           Promise.all(
             payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
@@ -2076,6 +2228,9 @@ export const firestoreRepository = {
           ),
           Promise.all(
             prList.map((x) => resolveChildMeta(`${wsPath}/paymentRequests/${safeId(x.id)}`))
+          ),
+          Promise.all(
+            pcList.map((x) => resolveChildMeta(`${wsPath}/pettyCashEntries/${safeId(x.id)}`))
           ),
           Promise.all(
             payload.customColumns.map((c) =>
@@ -2164,6 +2319,15 @@ export const firestoreRepository = {
           b.set(
             doc(db, wsPath, 'paymentRequests', safeId(x.id)),
             buildPaymentRequestPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      pcList.forEach((x, idx) => {
+        const meta = pcMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'pettyCashEntries', safeId(x.id)),
+            buildPettyCashPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
           )
         );
       });

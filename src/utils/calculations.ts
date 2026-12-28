@@ -444,7 +444,7 @@ function applyMaterialToRow(
   row: AnalysisRow,
   mat: MaterialRecord,
   customColumns: CustomColumnDefinition[],
-  options?: { prevCode?: string; syncWastage?: boolean }
+  options?: { prevCode?: string; syncWastage?: boolean; syncRate?: boolean }
 ): { row: AnalysisRow; changed: boolean } {
   if (row.resourceType !== 'material') return { row, changed: false };
   const rowCode = (row.linkedLibraryCode || '').trim().toLowerCase();
@@ -462,6 +462,7 @@ function applyMaterialToRow(
   const matWastage = getMaterialDefaultWastage(mat, customColumns);
   const currentRowWastage = row.customFields?.[wastageColId];
   const syncWastage = options?.syncWastage !== false;
+  const syncRate = options?.syncRate !== false;
   const matBrand = mat.brand || '';
 
   let changed = false;
@@ -499,11 +500,14 @@ function applyMaterialToRow(
     nextRow.unit = mat.unit;
     changed = true;
   }
-  if (Math.abs(nextRow.rate - mat.baseRate) > 0.0001) {
+  if (syncRate && Math.abs(nextRow.rate - mat.baseRate) > 0.0001) {
     nextRow.rate = mat.baseRate;
     changed = true;
   }
-  if (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - mat.baseRate) > 0.0001) {
+  if (
+    syncRate &&
+    (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - mat.baseRate) > 0.0001)
+  ) {
     nextRow.libraryRateAtLink = mat.baseRate;
     changed = true;
   }
@@ -538,12 +542,13 @@ function applyMaterialToRow(
 function applyLabourToRow(
   row: AnalysisRow,
   lab: LabourRecord,
-  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string }
+  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string; syncRate?: boolean }
 ): { row: AnalysisRow; changed: boolean } {
   if (row.resourceType !== 'labour') return { row, changed: false };
   const rowCode = (row.linkedLibraryCode || '').trim().toLowerCase();
   const labCode = lab.labourCode.trim().toLowerCase();
   const prevCode = (options?.prevCode || '').trim().toLowerCase();
+  const syncRate = options?.syncRate !== false;
 
   const matches =
     (row.linkedLibraryId && row.linkedLibraryId === lab.id) ||
@@ -575,11 +580,14 @@ function applyLabourToRow(
     nextRow.unit = lab.unit;
     changed = true;
   }
-  if (Math.abs(nextRow.rate - lab.baseRate) > 0.0001) {
+  if (syncRate && Math.abs(nextRow.rate - lab.baseRate) > 0.0001) {
     nextRow.rate = lab.baseRate;
     changed = true;
   }
-  if (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - lab.baseRate) > 0.0001) {
+  if (
+    syncRate &&
+    (nextRow.libraryRateAtLink === undefined || Math.abs(nextRow.libraryRateAtLink - lab.baseRate) > 0.0001)
+  ) {
     nextRow.libraryRateAtLink = lab.baseRate;
     changed = true;
   }
@@ -594,7 +602,7 @@ export function syncAnalysesWithMaterial(
   analyses: RateAnalysisRecord[],
   mat: MaterialRecord,
   customColumns: CustomColumnDefinition[] = [],
-  options?: { prevCode?: string; syncWastage?: boolean; timestamp?: string }
+  options?: { prevCode?: string; syncWastage?: boolean; syncRate?: boolean; timestamp?: string }
 ): LibrarySyncResult {
   const changedAnalyses: RateAnalysisRecord[] = [];
   let updatedRowCount = 0;
@@ -628,7 +636,7 @@ export function syncAnalysesWithMaterial(
 export function syncAnalysesWithLabour(
   analyses: RateAnalysisRecord[],
   lab: LabourRecord,
-  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string; timestamp?: string }
+  options?: { prevCode?: string; prevTrade?: string; prevRateBasis?: string; syncRate?: boolean; timestamp?: string }
 ): LibrarySyncResult {
   const changedAnalyses: RateAnalysisRecord[] = [];
   let updatedRowCount = 0;
@@ -664,7 +672,7 @@ export function syncAnalysesWithLibraries(
   materials: MaterialRecord[],
   labour: LabourRecord[],
   customColumns: CustomColumnDefinition[] = [],
-  options?: { syncWastage?: boolean; timestamp?: string }
+  options?: { syncWastage?: boolean; syncRate?: boolean; timestamp?: string }
 ): LibrarySyncResult {
   const matById = new Map(materials.map((m) => [m.id, m]));
   const matByCode = new Map(
@@ -694,6 +702,7 @@ export function syncAnalysesWithLibraries(
         if (!mat) return row;
         const res = applyMaterialToRow(row, mat, customColumns, {
           syncWastage: options?.syncWastage,
+          syncRate: options?.syncRate,
         });
         if (res.changed) {
           analysisChanged = true;
@@ -708,7 +717,7 @@ export function syncAnalysesWithLibraries(
             ? labByCode.get(row.linkedLibraryCode.trim().toLowerCase())
             : undefined);
         if (!lab) return row;
-        const res = applyLabourToRow(row, lab);
+        const res = applyLabourToRow(row, lab, { syncRate: options?.syncRate });
         if (res.changed) {
           analysisChanged = true;
           updatedRowCount++;

@@ -47,15 +47,19 @@ import {
 import { parseBulkAnalysesFromSpreadsheet } from '../services/excelService.ts';
 import { validateBackupPayload } from '../db/database.ts';
 import {
+  buildNonPoPaymentRequestLine,
   buildPaymentRequestLineFromPo,
+  buildPettyCashStatement,
   calculatePoValues,
   computeCommercialDashboard,
   computePaymentRequestTotals,
+  computePettyCashBalances,
   computePoSnapshot,
   computeProjectCommercials,
   detectStalePaymentRequest,
   getOtherCostApplicableAmount,
   getPaymentAllocationSum,
+  getPaymentRequestDisplayMeta,
   getPaymentUnallocated,
   getPoAllocatedPayments,
   getPoApplicableValue,
@@ -72,6 +76,7 @@ import type {
   OtherProjectCost,
   PaymentRecord,
   PaymentRequestRecord,
+  PettyCashEntry,
   PurchaseOrder,
   QuoteRecord,
   RateAnalysisRecord,
@@ -1953,4 +1958,314 @@ assert.equal(codeStale[0].currentAppliedRate, 18);
 assert.equal(codeStale[0].latestLibraryRate, 25);
 assert.equal(codeStale[0].difference, 7);
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, and backup tests passed.');
+// 30. syncRate: false preserves old snapshotted prices so stale-rate alerts stay active, while syncing metadata
+const keepRateSync = syncAnalysesWithMaterial([syncBaseAnalysis], updatedMat, syncCustomCols, {
+  syncWastage: true,
+  syncRate: false,
+});
+assert.equal(keepRateSync.analyses[0].rows[0].rate, 50); // snapshotted rate preserved!
+assert.equal(keepRateSync.analyses[0].rows[0].brand, 'Gyproc'); // make synced live
+assert.equal(keepRateSync.analyses[0].rows[0].specification, '15mm Pink Board'); // spec synced live
+assert.equal(keepRateSync.analyses[0].rows[0].customFields.cc_wastage_test, 8); // wastage synced live
+const staleAfterKeep = findStaleRows(keepRateSync.analyses[0], [updatedMat], [updatedLab]);
+assert.equal(staleAfterKeep.length, 2); // mat_s1 and lab_s1 both flagged!
+// Explicit syncRate: true updates the rates and clears the stale alert
+const applyRateSync = syncAnalysesWithLibraries(
+  keepRateSync.analyses,
+  [updatedMat],
+  [updatedLab],
+  syncCustomCols,
+  { syncWastage: true, syncRate: true }
+);
+assert.equal(applyRateSync.analyses[0].rows[0].rate, 78);
+assert.equal(applyRateSync.analyses[0].rows[2].rate, 35);
+assert.equal(findStaleRows(applyRateSync.analyses[0], [updatedMat], [updatedLab]).length, 0);
+
+// 31. Petty Cash Ledger balances mapped to OtherProjectCost.paidBy (case-insensitive trimmed)
+const pcEntries: PettyCashEntry[] = [
+  {
+    id: 'pc1',
+    entryRef: 'PC-0001',
+    entryDate: '2026-12-01',
+    holderName: 'Ramesh',
+    entryType: 'Received',
+    amount: 25000,
+    projectId: 'proj_1',
+    method: 'Cash',
+    referenceRef: 'VCH-01',
+    description: 'Initial site float',
+    remarks: '',
+    createdAt: '2026-12-01T09:00:00.000Z',
+    updatedAt: '2026-12-01T09:00:00.000Z',
+  },
+  {
+    id: 'pc2',
+    entryRef: 'PC-0002',
+    entryDate: '2026-12-05',
+    holderName: '  ramesh  ',
+    entryType: 'Returned',
+    amount: 3000,
+    method: 'Cash',
+    referenceRef: 'VCH-02',
+    description: 'Returned surplus',
+    remarks: '',
+    createdAt: '2026-12-05T09:00:00.000Z',
+    updatedAt: '2026-12-05T09:00:00.000Z',
+  },
+  {
+    id: 'pc3',
+    entryRef: 'PC-0003',
+    entryDate: '2026-12-06',
+    holderName: 'RAMESH',
+    entryType: 'Adjustment',
+    amount: -500,
+    method: 'Cash',
+    referenceRef: 'ADJ-01',
+    description: 'Rounding shortage',
+    remarks: '',
+    createdAt: '2026-12-06T09:00:00.000Z',
+    updatedAt: '2026-12-06T09:00:00.000Z',
+  },
+];
+const pcOtherCosts: OtherProjectCost[] = [
+  {
+    id: 'oc_pc1',
+    costRef: 'CST-0101',
+    costDate: '2026-12-03',
+    projectId: 'proj_1',
+    category: 'Site Expenses',
+    description: 'Hardware & fasteners',
+    vendorName: 'Local Hardware',
+    paidBy: 'ramesh',
+    amountBeforeGst: 10000,
+    gstAmount: 1800,
+    totalAmount: 11800,
+    includeInMargin: true,
+    entryType: 'Project Cost',
+    remarks: '',
+    createdAt: '2026-12-03T10:00:00.000Z',
+    updatedAt: '2026-12-03T10:00:00.000Z',
+  },
+  {
+    id: 'oc_pc2',
+    costRef: 'CST-0102',
+    costDate: '2026-12-04',
+    projectId: 'proj_1',
+    category: 'Transport',
+    description: 'Emergency tempo',
+    vendorName: 'Tempo Wala',
+    paidBy: 'Suresh', // Only in OtherProjectCost — negative reimbursement due balance!
+    amountBeforeGst: 4000,
+    gstAmount: 0,
+    totalAmount: 4000,
+    includeInMargin: true,
+    entryType: 'Project Cost',
+    remarks: '',
+    createdAt: '2026-12-04T10:00:00.000Z',
+    updatedAt: '2026-12-04T10:00:00.000Z',
+  },
+  {
+    id: 'oc_pc3',
+    costRef: 'CST-0103',
+    costDate: '2026-12-04',
+    projectId: 'proj_1',
+    category: 'Other',
+    description: 'Unassigned bank expense',
+    vendorName: 'Utility Co',
+    amountBeforeGst: 2000,
+    gstAmount: 0,
+    totalAmount: 2000,
+    includeInMargin: true,
+    entryType: 'Project Cost',
+    remarks: '',
+    createdAt: '2026-12-04T11:00:00.000Z',
+    updatedAt: '2026-12-04T11:00:00.000Z',
+  },
+];
+
+const pcIncl = computePettyCashBalances(pcEntries, pcOtherCosts, { costBasis: 'incl_gst' });
+assert.equal(pcIncl.holders.length, 2);
+const rameshBal = pcIncl.holders.find((h) => h.holderKey === 'ramesh');
+const sureshBal = pcIncl.holders.find((h) => h.holderKey === 'suresh');
+assert.ok(rameshBal);
+assert.ok(sureshBal);
+assert.equal(rameshBal.cashReceived, 25000);
+assert.equal(rameshBal.cashReturned, 3000);
+assert.equal(rameshBal.adjustments, -500);
+assert.equal(rameshBal.spentFromOtherCosts, 11800);
+assert.equal(rameshBal.balance, 9700); // 25000 - 3000 - 500 - 11800
+assert.equal(rameshBal.entryCount, 3);
+assert.equal(rameshBal.costCount, 1);
+assert.equal(sureshBal.balance, -4000); // reimbursement due
+assert.equal(pcIncl.netBalance, 5700); // 9700 - 4000
+assert.equal(pcIncl.unmappedCostsCount, 1);
+assert.equal(pcIncl.unmappedCostsAmount, 2000);
+
+// Excl. GST basis toggle
+const pcExcl = computePettyCashBalances(pcEntries, pcOtherCosts, { costBasis: 'excl_gst' });
+assert.equal(pcExcl.holders.find((h) => h.holderKey === 'ramesh')?.balance, 11500);
+
+// 32. Combined chronological running statement for Ramesh
+const rameshStmt = buildPettyCashStatement(pcEntries, pcOtherCosts, {
+  holderFilter: 'Ramesh',
+  costBasis: 'incl_gst',
+});
+assert.equal(rameshStmt.length, 4);
+assert.equal(rameshStmt[0].ref, 'PC-0001');
+assert.equal(rameshStmt[0].runningBalance, 25000);
+assert.equal(rameshStmt[1].ref, 'CST-0101');
+assert.equal(rameshStmt[1].runningBalance, 13200);
+assert.equal(rameshStmt[2].ref, 'PC-0002');
+assert.equal(rameshStmt[2].runningBalance, 10200);
+assert.equal(rameshStmt[3].ref, 'PC-0003');
+assert.equal(rameshStmt[3].runningBalance, 9700);
+
+// 33. Backup payload backward compatibility defaults pettyCashEntries to []
+assert.deepEqual(legacyNoComm.payload?.pettyCashEntries, []);
+
+// 34. Multi-project, multi-vendor, multi-PO + Without-PO Payment Request calculations & metadata
+const mixProjA: CommercialProject = {
+  id: 'mp_a',
+  projectCode: 'PRJ-A',
+  projectName: 'Tower Alpha',
+  clientName: 'Alpha Corp',
+  location: 'Mumbai',
+  projectManager: 'PM1',
+  awardedValue: 1000000,
+  approvedVariationValue: 0,
+  targetBudget: 800000,
+  startDate: '2026-01-01',
+  expectedCompletionDate: '2026-06-01',
+  status: 'Active',
+  remarks: '',
+  customFields: {},
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+const mixProjB: CommercialProject = {
+  ...mixProjA,
+  id: 'mp_b',
+  projectCode: 'PRJ-B',
+  projectName: 'Villa Beta',
+  clientName: 'Beta Ltd',
+};
+const mixPoA: PurchaseOrder = {
+  id: 'mpo_1',
+  poNumber: 'PO-101',
+  poDate: '2026-12-01',
+  projectId: 'mp_a',
+  vendorName: 'Wood Craft',
+  vendorContact: '',
+  description: 'Plywood supply',
+  valueBeforeGst: 100000,
+  gstRate: 18,
+  gstAmount: 18000,
+  totalValueInclGst: 118000,
+  adjustmentAmount: 0,
+  requiredPaymentDate: '',
+  status: 'Open',
+  remarks: '',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+};
+const mixPoB: PurchaseOrder = {
+  ...mixPoA,
+  id: 'mpo_2',
+  poNumber: 'PO-202',
+  projectId: 'mp_b',
+  vendorName: 'Glass Works',
+  description: 'Toughened glass',
+  valueBeforeGst: 50000,
+  gstRate: 18,
+  gstAmount: 9000,
+  totalValueInclGst: 59000,
+};
+const mixPayments: PaymentRecord[] = [
+  {
+    id: 'mpay_1',
+    paymentRef: 'PAY-101',
+    paymentDate: '2026-12-02',
+    projectId: 'mp_a',
+    vendorName: 'Wood Craft',
+    description: 'Part payment',
+    category: 'Material',
+    amount: 18000,
+    method: 'Bank Transfer',
+    transactionRef: 'UTR1',
+    allocations: [{ poId: 'mpo_1', amount: 18000 }],
+    status: 'Posted',
+    remarks: '',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  },
+];
+const mixLineA = buildPaymentRequestLineFromPo(mixPoA, mixPayments, [], 'incl_gst', 40000, undefined, '', mixProjA.projectName);
+const mixLineB = buildPaymentRequestLineFromPo(mixPoB, mixPayments, [], 'incl_gst', 59000, undefined, '', mixProjB.projectName);
+const mixNonPo = buildNonPoPaymentRequestLine({
+  id: 'nonpo_1',
+  projectId: 'mp_b',
+  projectName: mixProjB.projectName,
+  vendorName: 'Site Electrician',
+  referenceNo: 'BILL-77',
+  date: '2026-12-10',
+  description: 'Urgent cabling work',
+  requestedAmount: 250000, // Large value should NOT trigger PO over-outstanding warning
+  remarks: 'No PO raised',
+});
+const mixTotals = computePaymentRequestTotals([mixLineA, mixLineB, mixNonPo], false, 0, 'incl_gst');
+assert.equal(mixTotals.poLineCount, 2);
+assert.equal(mixTotals.nonPoLineCount, 1);
+assert.equal(mixTotals.totalPoValue, 177000); // 118000 + 59000
+assert.equal(mixTotals.totalPreviousPayments, 18000);
+assert.equal(mixTotals.totalOutstandingBefore, 159000); // 100000 + 59000
+assert.equal(mixTotals.totalPoRequestedAmount, 99000); // 40000 + 59000
+assert.equal(mixTotals.totalNonPoAmount, 250000);
+assert.equal(mixTotals.totalRequestedAmount, 349000); // 99000 + 250000
+assert.equal(mixTotals.totalProjectedAfter, 60000); // 159000 - 99000 (non-PO excluded!)
+assert.equal(mixTotals.hasOverOutstandingLine, false);
+
+const mixPrRecord: PaymentRequestRecord = {
+  id: 'mpr_1',
+  requestNumber: 'PRQ-0099',
+  requestDate: '2026-12-10',
+  projectId: 'mp_a',
+  clientName: '',
+  vendorName: 'Multiple Vendors (3)',
+  vendorContact: '',
+  requestedBy: 'Tester',
+  requiredPaymentDate: '',
+  priority: 'Normal',
+  paymentMethod: 'Bank Transfer',
+  bankDetails: '',
+  purpose: 'Mixed sheet',
+  remarks: '',
+  preparedBy: 'Tester',
+  checkedBy: '',
+  approvedBy: '',
+  status: 'Draft',
+  isAdvance: false,
+  advanceAmount: 0,
+  gstBasis: 'incl_gst',
+  lines: [mixLineA, mixLineB, mixNonPo],
+  totalPoValueSnapshot: mixTotals.totalPoValue,
+  totalPreviousPaymentsSnapshot: mixTotals.totalPreviousPayments,
+  totalOutstandingBeforeSnapshot: mixTotals.totalOutstandingBefore,
+  totalPriorPendingSnapshot: mixTotals.totalPriorPending,
+  totalRequestedAmount: mixTotals.totalRequestedAmount,
+  totalProjectedAfterSnapshot: mixTotals.totalProjectedAfter,
+  overOutstandingConfirmed: false,
+  history: [],
+  createdAt: '2026-12-10T00:00:00.000Z',
+  updatedAt: '2026-12-10T00:00:00.000Z',
+};
+const mixMeta = getPaymentRequestDisplayMeta(mixPrRecord, [mixProjA, mixProjB]);
+assert.equal(mixMeta.projectLabel, 'Multiple Projects (2)');
+assert.equal(mixMeta.vendorLabel, 'Multiple Vendors (3)');
+assert.equal(mixMeta.poCount, 2);
+assert.equal(mixMeta.nonPoCount, 1);
+assert.equal(mixMeta.typeSummary, '2 PO · 1 Without PO');
+// Stale detector skips Without-PO line cleanly
+assert.equal(detectStalePaymentRequest(mixPrRecord, [mixPoA, mixPoB], mixPayments, []).isStale, false);
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, and backup tests passed.');
+

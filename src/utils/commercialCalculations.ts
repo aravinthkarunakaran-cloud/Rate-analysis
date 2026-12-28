@@ -12,6 +12,8 @@ import type {
   PaymentRequestLine,
   PaymentRequestRecord,
   PaymentRequestStatus,
+  PettyCashEntry,
+  PettyCashEntryType,
   PurchaseOrder,
   PurchaseOrderStatus,
 } from '../types/index.ts';
@@ -68,6 +70,12 @@ export const OTHER_COST_ENTRY_TYPES: OtherCostEntryType[] = [
   'Project Cost',
   'Payment Only',
   'Informational',
+];
+
+export const PETTY_CASH_ENTRY_TYPES: PettyCashEntryType[] = [
+  'Received',
+  'Returned',
+  'Adjustment',
 ];
 
 export const PAYMENT_REQUEST_STATUSES: PaymentRequestStatus[] = [
@@ -669,7 +677,8 @@ export function buildPaymentRequestLineFromPo(
   basis: GstCostBasis,
   requestedAmountOverride?: number,
   excludeRequestId?: string,
-  remarks = ''
+  remarks = '',
+  projectName = ''
 ): PaymentRequestLine {
   const previousPayments = getPoAllocatedPayments(po.id, payments);
   const applicable = getPoApplicableValue(po, basis);
@@ -691,6 +700,10 @@ export function buildPaymentRequestLineFromPo(
 
   return {
     poId: po.id,
+    lineType: 'po',
+    projectId: po.projectId,
+    projectName,
+    vendorName: po.vendorName,
     poNumber: po.poNumber,
     poDate: po.poDate,
     description: po.description,
@@ -708,7 +721,118 @@ export function buildPaymentRequestLineFromPo(
 }
 
 /**
- * Computes Payment Request header summary totals from its lines or advance amount.
+ * Builds a Without-PO (direct / non-PO / ad-hoc) line for a Payment Request Sheet.
+ * Never affects PO value, paid, or outstanding snapshots.
+ */
+export function buildNonPoPaymentRequestLine(input: {
+  id: string;
+  projectId?: string;
+  projectName?: string;
+  vendorName?: string;
+  referenceNo?: string;
+  date?: string;
+  description?: string;
+  requestedAmount?: number;
+  remarks?: string;
+}): PaymentRequestLine {
+  return {
+    poId: input.id,
+    lineType: 'non_po',
+    projectId: input.projectId || '',
+    projectName: input.projectName || '',
+    vendorName: input.vendorName || '',
+    poNumber: input.referenceNo?.trim() || 'Without PO',
+    poDate: input.date || '',
+    description: input.description || '',
+    valueBeforeGst: 0,
+    gstAmount: 0,
+    totalValueInclGst: 0,
+    adjustmentAmount: 0,
+    previousPayments: 0,
+    currentOutstanding: 0,
+    priorPendingApprovedRequests: 0,
+    requestedAmount: round2(Math.max(0, safeNum(input.requestedAmount ?? 0))),
+    projectedOutstandingAfter: 0,
+    remarks: input.remarks || '',
+  };
+}
+
+/**
+ * Returns normalized display metadata for single- or multi-project/vendor/PO/without-PO payment requests.
+ */
+export function getPaymentRequestDisplayMeta(
+  pr: Pick<PaymentRequestRecord, 'projectId' | 'vendorName' | 'isAdvance' | 'lines'>,
+  projects: CommercialProject[]
+): {
+  uniqueProjectIds: string[];
+  uniqueVendors: string[];
+  projectLabel: string;
+  vendorLabel: string;
+  poCount: number;
+  nonPoCount: number;
+  typeSummary: string;
+} {
+  const projMap = new Map(projects.map((p) => [p.id, p]));
+  const lines = pr.isAdvance ? [] : pr.lines || [];
+  const projIdSet = new Set<string>();
+  const vendorSet = new Set<string>();
+  let poCount = 0;
+  let nonPoCount = 0;
+
+  for (const l of lines) {
+    if (l.lineType === 'non_po') nonPoCount += 1;
+    else poCount += 1;
+    const pid = (l.projectId || pr.projectId || '').trim();
+    if (pid && pid !== 'multiple' && pid !== 'general') projIdSet.add(pid);
+    const v = (l.vendorName || '').trim();
+    if (v) vendorSet.add(v);
+  }
+
+  if (projIdSet.size === 0 && pr.projectId && pr.projectId !== 'multiple' && pr.projectId !== 'general') {
+    projIdSet.add(pr.projectId);
+  }
+  if (vendorSet.size === 0 && pr.vendorName && pr.vendorName.trim()) {
+    vendorSet.add(pr.vendorName.trim());
+  }
+
+  const uniqueProjectIds = Array.from(projIdSet);
+  const uniqueVendors = Array.from(vendorSet);
+
+  let projectLabel = 'General / No Project';
+  if (uniqueProjectIds.length === 1) {
+    projectLabel = projMap.get(uniqueProjectIds[0])?.projectName || uniqueProjectIds[0];
+  } else if (uniqueProjectIds.length > 1) {
+    projectLabel = `Multiple Projects (${uniqueProjectIds.length})`;
+  }
+
+  let vendorLabel = pr.vendorName || '—';
+  if (uniqueVendors.length === 1) {
+    vendorLabel = uniqueVendors[0];
+  } else if (uniqueVendors.length > 1) {
+    vendorLabel = `Multiple Vendors (${uniqueVendors.length})`;
+  }
+
+  let typeSummary = 'Advance';
+  if (!pr.isAdvance) {
+    const parts: string[] = [];
+    if (poCount > 0) parts.push(`${poCount} PO`);
+    if (nonPoCount > 0) parts.push(`${nonPoCount} Without PO`);
+    typeSummary = parts.length > 0 ? parts.join(' · ') : '0 lines';
+  }
+
+  return {
+    uniqueProjectIds,
+    uniqueVendors,
+    projectLabel,
+    vendorLabel,
+    poCount,
+    nonPoCount,
+    typeSummary,
+  };
+}
+
+/**
+ * Computes Payment Request header summary totals from its PO lines, Without-PO lines, or advance amount.
  */
 export function computePaymentRequestTotals(
   lines: PaymentRequestLine[],
@@ -720,8 +844,12 @@ export function computePaymentRequestTotals(
   totalPreviousPayments: number;
   totalOutstandingBefore: number;
   totalPriorPending: number;
+  totalPoRequestedAmount: number;
+  totalNonPoAmount: number;
   totalRequestedAmount: number;
   totalProjectedAfter: number;
+  poLineCount: number;
+  nonPoLineCount: number;
   hasOverOutstandingLine: boolean;
 } {
   if (isAdvance) {
@@ -731,8 +859,12 @@ export function computePaymentRequestTotals(
       totalPreviousPayments: 0,
       totalOutstandingBefore: 0,
       totalPriorPending: 0,
+      totalPoRequestedAmount: 0,
+      totalNonPoAmount: req,
       totalRequestedAmount: req,
       totalProjectedAfter: 0,
+      poLineCount: 0,
+      nonPoLineCount: 0,
       hasOverOutstandingLine: false,
     };
   }
@@ -741,10 +873,20 @@ export function computePaymentRequestTotals(
   let totalPreviousPayments = 0;
   let totalOutstandingBefore = 0;
   let totalPriorPending = 0;
-  let totalRequestedAmount = 0;
+  let totalPoRequestedAmount = 0;
+  let totalNonPoAmount = 0;
+  let poLineCount = 0;
+  let nonPoLineCount = 0;
   let hasOverOutstandingLine = false;
 
   for (const l of lines) {
+    const req = Math.max(0, safeNum(l.requestedAmount));
+    if (l.lineType === 'non_po') {
+      nonPoLineCount += 1;
+      totalNonPoAmount = round2(totalNonPoAmount + req);
+      continue;
+    }
+    poLineCount += 1;
     const poVal =
       basis === 'excl_gst'
         ? Math.max(0, safeNum(l.valueBeforeGst) + safeNum(l.adjustmentAmount))
@@ -753,26 +895,32 @@ export function computePaymentRequestTotals(
     totalPreviousPayments = round2(totalPreviousPayments + safeNum(l.previousPayments));
     totalOutstandingBefore = round2(totalOutstandingBefore + safeNum(l.currentOutstanding));
     totalPriorPending = round2(totalPriorPending + safeNum(l.priorPendingApprovedRequests));
-    totalRequestedAmount = round2(totalRequestedAmount + Math.max(0, safeNum(l.requestedAmount)));
-    if (safeNum(l.requestedAmount) > safeNum(l.currentOutstanding) + 0.01) {
+    totalPoRequestedAmount = round2(totalPoRequestedAmount + req);
+    if (req > safeNum(l.currentOutstanding) + 0.01) {
       hasOverOutstandingLine = true;
     }
   }
 
-  const totalProjectedAfter = round2(totalOutstandingBefore - totalRequestedAmount);
+  const totalRequestedAmount = round2(totalPoRequestedAmount + totalNonPoAmount);
+  const totalProjectedAfter = round2(totalOutstandingBefore - totalPoRequestedAmount);
   return {
     totalPoValue,
     totalPreviousPayments,
     totalOutstandingBefore,
     totalPriorPending,
+    totalPoRequestedAmount,
+    totalNonPoAmount,
     totalRequestedAmount,
     totalProjectedAfter,
+    poLineCount,
+    nonPoLineCount,
     hasOverOutstandingLine,
   };
 }
 
 /**
- * Checks whether any line in a saved Payment Request has a stale balance compared to live PO/payment data.
+ * Checks whether any PO line in a saved Payment Request has a stale balance compared to live PO/payment data.
+ * Skips Without-PO (non_po) lines.
  */
 export function detectStalePaymentRequest(
   pr: PaymentRequestRecord,
@@ -798,6 +946,10 @@ export function detectStalePaymentRequest(
   const refreshedLines: PaymentRequestLine[] = [];
 
   for (const line of pr.lines) {
+    if (line.lineType === 'non_po') {
+      refreshedLines.push(line);
+      continue;
+    }
     const livePo = poMap.get(line.poId);
     if (!livePo) {
       refreshedLines.push(line);
@@ -810,7 +962,8 @@ export function detectStalePaymentRequest(
       pr.gstBasis,
       line.requestedAmount,
       pr.id,
-      line.remarks
+      line.remarks,
+      line.projectName || ''
     );
     if (
       Math.abs(fresh.currentOutstanding - line.currentOutstanding) > 0.01 ||
@@ -833,3 +986,256 @@ export function detectStalePaymentRequest(
     diffs,
   };
 }
+
+// --- Petty Cash Ledger Calculations (mapped to OtherProjectCost.paidBy) ---
+
+export interface PettyCashHolderSummary {
+  holderKey: string; // normalized lowercase trimmed key
+  holderName: string; // display name
+  cashReceived: number;
+  cashReturned: number;
+  adjustments: number; // net signed adjustments
+  spentFromOtherCosts: number; // sum of mapped OtherProjectCost amounts
+  balance: number; // cashReceived - cashReturned + adjustments - spentFromOtherCosts
+  entryCount: number;
+  costCount: number;
+  lastActivityDate: string;
+}
+
+export interface PettyCashPortfolioSummary {
+  holders: PettyCashHolderSummary[];
+  totalReceived: number;
+  totalReturned: number;
+  totalAdjustments: number;
+  totalSpent: number;
+  netBalance: number;
+  unmappedCostsCount: number;
+  unmappedCostsAmount: number;
+}
+
+export function normalizePersonKey(name?: string | null): string {
+  return String(name ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Returns the signed cash-flow delta of a single PettyCashEntry:
+ * - Received: +abs(amount)
+ * - Returned: -abs(amount)
+ * - Adjustment: signed amount as entered
+ */
+export function getPettyCashEntryDelta(entry: Pick<PettyCashEntry, 'entryType' | 'amount'>): number {
+  const amt = safeNum(entry.amount);
+  if (entry.entryType === 'Received') return round2(Math.abs(amt));
+  if (entry.entryType === 'Returned') return round2(-Math.abs(amt));
+  return round2(amt);
+}
+
+/**
+ * Computes petty cash balance under each person/custodian name by combining:
+ * - PettyCashEntry ledger entries (holderName)
+ * - OtherProjectCost expenses mapped automatically via paidBy (case-insensitive trimmed)
+ *
+ * Uses Total Amount (Incl. GST) by default since petty cash spent from hand reflects actual cash outflow.
+ */
+export function computePettyCashBalances(
+  entries: PettyCashEntry[],
+  otherCosts: OtherProjectCost[],
+  options: {
+    costBasis?: GstCostBasis;
+    projectId?: string | 'All';
+  } = {}
+): PettyCashPortfolioSummary {
+  const costBasis = options.costBasis ?? 'incl_gst';
+  const projFilter = options.projectId && options.projectId !== 'All' ? options.projectId : null;
+
+  const holderMap = new Map<string, PettyCashHolderSummary>();
+
+  const ensureHolder = (rawName: string): PettyCashHolderSummary => {
+    const cleanName = rawName.trim().replace(/\s+/g, ' ');
+    const key = normalizePersonKey(cleanName);
+    const existing = holderMap.get(key);
+    if (existing) return existing;
+    const created: PettyCashHolderSummary = {
+      holderKey: key,
+      holderName: cleanName,
+      cashReceived: 0,
+      cashReturned: 0,
+      adjustments: 0,
+      spentFromOtherCosts: 0,
+      balance: 0,
+      entryCount: 0,
+      costCount: 0,
+      lastActivityDate: '',
+    };
+    holderMap.set(key, created);
+    return created;
+  };
+
+  for (const entry of entries) {
+    if (projFilter && entry.projectId !== projFilter) continue;
+    const key = normalizePersonKey(entry.holderName);
+    if (!key) continue;
+    const h = ensureHolder(entry.holderName);
+    const amt = safeNum(entry.amount);
+    if (entry.entryType === 'Received') {
+      h.cashReceived = round2(h.cashReceived + Math.abs(amt));
+    } else if (entry.entryType === 'Returned') {
+      h.cashReturned = round2(h.cashReturned + Math.abs(amt));
+    } else {
+      h.adjustments = round2(h.adjustments + amt);
+    }
+    h.entryCount += 1;
+    const dt = entry.entryDate || (entry.updatedAt || '').slice(0, 10);
+    if (dt && dt > h.lastActivityDate) h.lastActivityDate = dt;
+  }
+
+  let unmappedCostsCount = 0;
+  let unmappedCostsAmount = 0;
+
+  for (const cost of otherCosts) {
+    if (projFilter && cost.projectId !== projFilter) continue;
+    const amt = getOtherCostApplicableAmount(cost, costBasis);
+    const key = normalizePersonKey(cost.paidBy);
+    if (!key) {
+      unmappedCostsCount += 1;
+      unmappedCostsAmount = round2(unmappedCostsAmount + amt);
+      continue;
+    }
+    const h = ensureHolder(cost.paidBy || '');
+    h.spentFromOtherCosts = round2(h.spentFromOtherCosts + amt);
+    h.costCount += 1;
+    const dt = cost.costDate || (cost.updatedAt || '').slice(0, 10);
+    if (dt && dt > h.lastActivityDate) h.lastActivityDate = dt;
+  }
+
+  let totalReceived = 0;
+  let totalReturned = 0;
+  let totalAdjustments = 0;
+  let totalSpent = 0;
+
+  const holders = Array.from(holderMap.values()).map((h) => {
+    h.balance = round2(h.cashReceived - h.cashReturned + h.adjustments - h.spentFromOtherCosts);
+    totalReceived = round2(totalReceived + h.cashReceived);
+    totalReturned = round2(totalReturned + h.cashReturned);
+    totalAdjustments = round2(totalAdjustments + h.adjustments);
+    totalSpent = round2(totalSpent + h.spentFromOtherCosts);
+    return h;
+  });
+
+  holders.sort((a, b) => a.holderName.localeCompare(b.holderName));
+
+  return {
+    holders,
+    totalReceived,
+    totalReturned,
+    totalAdjustments,
+    totalSpent,
+    netBalance: round2(totalReceived - totalReturned + totalAdjustments - totalSpent),
+    unmappedCostsCount,
+    unmappedCostsAmount,
+  };
+}
+
+export interface PettyCashStatementRow {
+  id: string;
+  source: 'ledger' | 'other_cost';
+  ref: string;
+  date: string;
+  sortKey: string;
+  holderName: string;
+  typeLabel: string; // 'Received' | 'Returned' | 'Adjustment' | 'Expense (Other Cost)'
+  description: string;
+  projectId: string;
+  referenceRef: string;
+  inflow: number;
+  outflow: number;
+  delta: number;
+  runningBalance: number;
+  sourceId: string;
+}
+
+/**
+ * Builds a chronological unified statement combining Petty Cash entries and mapped OtherProjectCost expenses,
+ * with a running balance (computed within the selected holder or across all holders).
+ */
+export function buildPettyCashStatement(
+  entries: PettyCashEntry[],
+  otherCosts: OtherProjectCost[],
+  options: {
+    holderFilter?: string | 'All';
+    projectId?: string | 'All';
+    costBasis?: GstCostBasis;
+  } = {}
+): PettyCashStatementRow[] {
+  const holderKey =
+    options.holderFilter && options.holderFilter !== 'All'
+      ? normalizePersonKey(options.holderFilter)
+      : null;
+  const projFilter = options.projectId && options.projectId !== 'All' ? options.projectId : null;
+  const costBasis = options.costBasis ?? 'incl_gst';
+
+  const raw: Array<Omit<PettyCashStatementRow, 'runningBalance'>> = [];
+
+  for (const e of entries) {
+    if (projFilter && e.projectId !== projFilter) continue;
+    const key = normalizePersonKey(e.holderName);
+    if (!key) continue;
+    if (holderKey && key !== holderKey) continue;
+    const delta = getPettyCashEntryDelta(e);
+    raw.push({
+      id: `pc_${e.id}`,
+      source: 'ledger',
+      ref: e.entryRef,
+      date: e.entryDate || '',
+      sortKey: `${e.entryDate || '0000-00-00'}_${e.createdAt || ''}_0_${e.entryRef}`,
+      holderName: e.holderName.trim(),
+      typeLabel: e.entryType,
+      description: e.description || e.remarks || e.entryType,
+      projectId: e.projectId || '',
+      referenceRef: e.referenceRef || e.method || '',
+      inflow: delta > 0 ? round2(delta) : 0,
+      outflow: delta < 0 ? round2(Math.abs(delta)) : 0,
+      delta,
+      sourceId: e.id,
+    });
+  }
+
+  for (const c of otherCosts) {
+    if (projFilter && c.projectId !== projFilter) continue;
+    const key = normalizePersonKey(c.paidBy);
+    if (!key) continue;
+    if (holderKey && key !== holderKey) continue;
+    const amt = getOtherCostApplicableAmount(c, costBasis);
+    raw.push({
+      id: `oc_${c.id}`,
+      source: 'other_cost',
+      ref: c.costRef,
+      date: c.costDate || '',
+      sortKey: `${c.costDate || '0000-00-00'}_${c.createdAt || ''}_1_${c.costRef}`,
+      holderName: (c.paidBy || '').trim(),
+      typeLabel: 'Expense (Other Cost)',
+      description: c.description || c.category,
+      projectId: c.projectId || '',
+      referenceRef: c.vendorName || c.category,
+      inflow: 0,
+      outflow: amt,
+      delta: round2(-amt),
+      sourceId: c.id,
+    });
+  }
+
+  raw.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  let running = 0;
+  return raw.map((row) => {
+    running = round2(running + row.delta);
+    return {
+      ...row,
+      runningBalance: running,
+    };
+  });
+}
+

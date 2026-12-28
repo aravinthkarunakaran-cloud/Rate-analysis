@@ -40,6 +40,7 @@ export const SettingsView: React.FC = () => {
     payments,
     otherCosts,
     paymentRequests,
+    pettyCashEntries,
     customColumns,
     cloudUser,
     isSigningIn,
@@ -92,6 +93,7 @@ export const SettingsView: React.FC = () => {
     payments.length,
     otherCosts.length,
     paymentRequests.length,
+    pettyCashEntries.length,
   ]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -572,7 +574,7 @@ export const SettingsView: React.FC = () => {
             {materials.length} mat · {labour.length} lab · {analyses.length} analyses ·{' '}
             {quotes.length} quotes · {commercialProjects.length} projects ·{' '}
             {purchaseOrders.length} POs · {payments.length} pay · {otherCosts.length} costs ·{' '}
-            {paymentRequests.length} PRs · {customColumns.length} custom cols
+            {pettyCashEntries.length} petty cash · {paymentRequests.length} PRs · {customColumns.length} custom cols
             {storageEst ? ` · ${formatBytes(storageEst.usageBytes)} used` : ''}
           </div>
         </div>
@@ -683,7 +685,7 @@ export const SettingsView: React.FC = () => {
         title="Restore JSON Backup"
         subtitle={
           pendingRestore
-            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses, ${pendingRestore.quotes?.length ?? 0} quotes, ${pendingRestore.commercialProjects?.length ?? 0} projects, ${pendingRestore.purchaseOrders?.length ?? 0} POs, ${pendingRestore.payments?.length ?? 0} payments, ${pendingRestore.otherCosts?.length ?? 0} costs, ${pendingRestore.paymentRequests?.length ?? 0} payment requests`
+            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses, ${pendingRestore.quotes?.length ?? 0} quotes, ${pendingRestore.commercialProjects?.length ?? 0} projects, ${pendingRestore.purchaseOrders?.length ?? 0} POs, ${pendingRestore.payments?.length ?? 0} payments, ${pendingRestore.otherCosts?.length ?? 0} costs, ${pendingRestore.pettyCashEntries?.length ?? 0} petty cash, ${pendingRestore.paymentRequests?.length ?? 0} payment requests`
             : ''
         }
         maxWidth="max-w-lg"
@@ -766,7 +768,7 @@ export const SettingsView: React.FC = () => {
           setConfirmClear(false);
         }}
         title="Clear All Local Workspace Data?"
-        message="This permanently removes all materials, labour rates, rate analyses, quotes, commercial projects, POs, payments, other project costs, payment requests, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
+        message="This permanently removes all materials, labour rates, rate analyses, quotes, commercial projects, POs, payments, other project costs, petty cash entries, payment requests, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
         confirmLabel="Clear Everything"
       />
     </div>

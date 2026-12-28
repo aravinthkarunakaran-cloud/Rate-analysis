@@ -3,8 +3,10 @@ import { Download, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { OtherCostCategory, OtherCostEntryType, OtherProjectCost } from '../../types';
 import {
+  computePettyCashBalances,
   generateSequentialCode,
   isOtherCostIncludedInMargin,
+  normalizePersonKey,
   OTHER_COST_CATEGORIES,
   OTHER_COST_ENTRY_TYPES,
   safeNum,
@@ -20,6 +22,7 @@ export const OtherCostsView: React.FC = () => {
     commercialProjects,
     purchaseOrders,
     otherCosts,
+    pettyCashEntries,
     settings,
     saveOtherCost,
     deleteOtherCost,
@@ -28,8 +31,25 @@ export const OtherCostsView: React.FC = () => {
   const projMap = useMemo(() => new Map(commercialProjects.map((p) => [p.id, p])), [commercialProjects]);
   const poMap = useMemo(() => new Map(purchaseOrders.map((p) => [p.id, p])), [purchaseOrders]);
 
+  const pettyCashPortfolio = useMemo(
+    () => computePettyCashBalances(pettyCashEntries, otherCosts, { costBasis: 'incl_gst' }),
+    [pettyCashEntries, otherCosts]
+  );
+
+  const knownPaidByNames = useMemo(
+    () => pettyCashPortfolio.holders.map((h) => h.holderName),
+    [pettyCashPortfolio.holders]
+  );
+
+  const balanceByKey = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const h of pettyCashPortfolio.holders) m.set(h.holderKey, h.balance);
+    return m;
+  }, [pettyCashPortfolio.holders]);
+
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('All');
+  const [paidByFilter, setPaidByFilter] = useState('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<OtherProjectCost | null>(null);
@@ -42,6 +62,7 @@ export const OtherCostsView: React.FC = () => {
   const [category, setCategory] = useState<OtherCostCategory>('Site Expenses');
   const [description, setDescription] = useState('');
   const [vendorName, setVendorName] = useState('');
+  const [paidBy, setPaidBy] = useState('');
   const [amountBeforeGst, setAmountBeforeGst] = useState(0);
   const [gstAmount, setGstAmount] = useState(0);
   const [includeInMargin, setIncludeInMargin] = useState(true);
@@ -52,19 +73,25 @@ export const OtherCostsView: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const paidByFilterKey = paidByFilter !== 'All' && paidByFilter !== '__unassigned__'
+      ? normalizePersonKey(paidByFilter)
+      : null;
     return otherCosts.filter((c) => {
       if (projectFilter !== 'All' && c.projectId !== projectFilter) return false;
+      if (paidByFilter === '__unassigned__' && normalizePersonKey(c.paidBy)) return false;
+      if (paidByFilterKey && normalizePersonKey(c.paidBy) !== paidByFilterKey) return false;
       if (q) {
         const hit =
           c.costRef.toLowerCase().includes(q) ||
           c.description.toLowerCase().includes(q) ||
           c.vendorName.toLowerCase().includes(q) ||
+          (c.paidBy || '').toLowerCase().includes(q) ||
           c.category.toLowerCase().includes(q);
         if (!hit) return false;
       }
       return true;
     });
-  }, [otherCosts, projectFilter, search]);
+  }, [otherCosts, projectFilter, paidByFilter, search]);
 
   const includedTotal = filtered
     .filter(isOtherCostIncludedInMargin)
@@ -78,6 +105,7 @@ export const OtherCostsView: React.FC = () => {
     setCategory('Site Expenses');
     setDescription('');
     setVendorName('');
+    setPaidBy('');
     setAmountBeforeGst(0);
     setGstAmount(0);
     setIncludeInMargin(true);
@@ -96,6 +124,7 @@ export const OtherCostsView: React.FC = () => {
     setCategory(c.category);
     setDescription(c.description);
     setVendorName(c.vendorName);
+    setPaidBy(c.paidBy || '');
     setAmountBeforeGst(c.amountBeforeGst);
     setGstAmount(c.gstAmount);
     setIncludeInMargin(c.includeInMargin);
@@ -122,6 +151,7 @@ export const OtherCostsView: React.FC = () => {
       category,
       description: description.trim(),
       vendorName: vendorName.trim(),
+      paidBy: paidBy.trim() || undefined,
       amountBeforeGst: before,
       gstAmount: gst,
       totalAmount: before + gst,
@@ -161,11 +191,16 @@ export const OtherCostsView: React.FC = () => {
         <div className="flex flex-1 flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ref, description, category…" className="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2 text-xs" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ref, description, paid by, category…" className="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2 text-xs" />
           </div>
           <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
             <option value="All">All Projects</option>
             {commercialProjects.map((p) => <option key={p.id} value={p.id}>{p.projectCode} · {p.projectName}</option>)}
+          </select>
+          <select value={paidByFilter} onChange={(e) => setPaidByFilter(e.target.value)} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs" aria-label="Filter by paid by">
+            <option value="All">All Paid By</option>
+            <option value="__unassigned__">Unassigned (No Paid By)</option>
+            {knownPaidByNames.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </div>
         <div className="text-xs text-slate-600">
@@ -174,7 +209,7 @@ export const OtherCostsView: React.FC = () => {
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-        <table className="w-full min-w-[960px] text-left text-xs">
+        <table className="w-full min-w-[1040px] text-left text-xs">
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
               <th className="px-3 py-2.5">Ref</th>
@@ -182,6 +217,7 @@ export const OtherCostsView: React.FC = () => {
               <th className="px-3 py-2.5">Project</th>
               <th className="px-3 py-2.5">Category</th>
               <th className="px-3 py-2.5">Description</th>
+              <th className="px-3 py-2.5">Paid By</th>
               <th className="px-3 py-2.5 text-right">Before GST</th>
               <th className="px-3 py-2.5 text-right">Total</th>
               <th className="px-3 py-2.5">Entry Type</th>
@@ -191,7 +227,7 @@ export const OtherCostsView: React.FC = () => {
           </thead>
           <tbody className="divide-y divide-slate-200">
             {filtered.length === 0 ? (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No additional cost entries recorded.</td></tr>
+              <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">No additional cost entries recorded.</td></tr>
             ) : (
               filtered.map((c) => {
                 const counts = isOtherCostIncludedInMargin(c);
@@ -207,6 +243,15 @@ export const OtherCostsView: React.FC = () => {
                         <div className="text-[10px] text-amber-700">
                           Linked to PO {poMap.get(c.linkedPoId)?.poNumber || c.linkedPoId} (deduplicated)
                         </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      {c.paidBy ? (
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800">
+                          {c.paidBy}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300">—</span>
                       )}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(c.amountBeforeGst, settings)}</td>
@@ -274,6 +319,37 @@ export const OtherCostsView: React.FC = () => {
               <input value={vendorName} onChange={(e) => setVendorName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                Paid By (Maps to Petty Cash Ledger)
+              </label>
+              <input
+                list="other-cost-paid-by-list"
+                value={paidBy}
+                onChange={(e) => setPaidBy(e.target.value)}
+                placeholder="e.g. Ramesh, Aravind…"
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+              <datalist id="other-cost-paid-by-list">
+                {knownPaidByNames.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+              {paidBy.trim() && balanceByKey.has(normalizePersonKey(paidBy)) && (
+                <div className="mt-0.5 text-[10px] text-slate-500">
+                  Current petty cash balance:{' '}
+                  <strong
+                    className={`tabular-nums ${
+                      (balanceByKey.get(normalizePersonKey(paidBy)) ?? 0) < -0.01
+                        ? 'text-red-700'
+                        : 'text-teal-800'
+                    }`}
+                  >
+                    {formatCurrency(balanceByKey.get(normalizePersonKey(paidBy)) ?? 0, settings)}
+                  </strong>
+                </div>
+              )}
+            </div>
+            <div className="sm:col-span-2">
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Linked PO (Prevents Double-Counting)</label>
               <select value={linkedPoId} onChange={(e) => setLinkedPoId(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
                 <option value="">None (Standalone Additional Cost)</option>

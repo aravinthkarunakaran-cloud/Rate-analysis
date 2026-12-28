@@ -450,7 +450,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'id', 'costRef', 'costDate', 'projectId', 'category',
-          'description', 'vendorName', 'amountBeforeGst', 'gstAmount',
+          'description', 'vendorName', 'paidBy', 'amountBeforeGst', 'gstAmount',
           'totalAmount', 'includeInMargin', 'entryType', 'linkedPoId',
           'remarks', 'createdAt', 'updatedAt'
         ])
@@ -463,12 +463,41 @@ service cloud.firestore {
         && data.category in ['Labour', 'Transport', 'Equipment', 'Site Expenses', 'Design', 'Subcontract', 'Other']
         && isValidOptionalString(data, 'description', 1000)
         && isValidOptionalString(data, 'vendorName', 200)
+        && isValidOptionalString(data, 'paidBy', 120)
         && data.amountBeforeGst is number && data.amountBeforeGst >= 0
         && data.gstAmount is number && data.gstAmount >= 0
         && data.totalAmount is number && data.totalAmount >= 0
         && data.includeInMargin is bool
         && data.entryType in ['Project Cost', 'Payment Only', 'Informational']
         && isValidOptionalString(data, 'linkedPoId', 128)
+        && isValidOptionalString(data, 'remarks', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPettyCashEntry(data, entryId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'entryRef', 'holderName', 'entryType',
+          'amount', 'method', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'entryRef', 'entryDate', 'holderName',
+          'entryType', 'amount', 'projectId', 'method', 'referenceRef',
+          'description', 'remarks', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == entryId
+        && isValidId(data.id)
+        && data.entryRef is string && data.entryRef.size() >= 1 && data.entryRef.size() <= 80
+        && isValidOptionalString(data, 'entryDate', 32)
+        && data.holderName is string && data.holderName.size() >= 1 && data.holderName.size() <= 120
+        && data.entryType in ['Received', 'Returned', 'Adjustment']
+        && data.amount is number
+        && (data.entryType == 'Adjustment' || data.amount >= 0)
+        && isValidOptionalString(data, 'projectId', 128)
+        && data.method in ['Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Cash', 'Other']
+        && isValidOptionalString(data, 'referenceRef', 120)
+        && isValidOptionalString(data, 'description', 1000)
         && isValidOptionalString(data, 'remarks', 2000)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -757,6 +786,27 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isWorkspaceMember(workspaceId);
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(requestId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /pettyCashEntries/{entryId} {
+        allow get: if isValidId(workspaceId) && isValidId(entryId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(entryId)
+          && isValidPettyCashEntry(incoming(), entryId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(entryId)
+          && isValidPettyCashEntry(incoming(), entryId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(entryId) && isWorkspaceMember(workspaceId);
       }
 
       match /customColumns/{columnId} {

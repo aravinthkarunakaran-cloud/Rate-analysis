@@ -251,6 +251,7 @@ export interface BackupPayload {
   payments?: PaymentRecord[];
   otherCosts?: OtherProjectCost[];
   paymentRequests?: PaymentRequestRecord[];
+  pettyCashEntries?: PettyCashEntry[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
 }
@@ -269,6 +270,7 @@ export type NavRoute =
   | 'comm_pos'
   | 'comm_payments'
   | 'comm_costs'
+  | 'comm_petty_cash'
   | 'comm_outstanding'
   | 'comm_payment_requests'
   | 'comm_reports'
@@ -419,12 +421,31 @@ export interface OtherProjectCost {
   category: OtherCostCategory;
   description: string;
   vendorName: string;
+  paidBy?: string; // Person / custodian name (maps automatically to Petty Cash Ledger)
   amountBeforeGst: number;
   gstAmount: number;
   totalAmount: number;
   includeInMargin: boolean; // Explicit Yes/No toggle
   entryType: OtherCostEntryType; // Only 'Project Cost' with includeInMargin=true enters margin
   linkedPoId?: string; // If already represented in a PO, link it so it is never double-counted
+  remarks: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PettyCashEntryType = 'Received' | 'Returned' | 'Adjustment';
+
+export interface PettyCashEntry {
+  id: string; // Stable internal ID
+  entryRef: string; // Auto-generated unique reference, e.g. PC-0001
+  entryDate: string; // YYYY-MM-DD
+  holderName: string; // Person / custodian holding petty cash (matches OtherProjectCost.paidBy)
+  entryType: PettyCashEntryType; // Received (+), Returned (-), Adjustment (+/-)
+  amount: number; // INR (positive for Received/Returned; signed +/- allowed for Adjustment)
+  projectId?: string; // Optional reference to CommercialProject.id
+  method: PaymentMethod;
+  referenceRef: string; // Voucher / UTR / Receipt no.
+  description: string;
   remarks: string;
   createdAt: string;
   updatedAt: string;
@@ -441,8 +462,12 @@ export type PaymentRequestStatus =
 export type PaymentPriority = 'Normal' | 'Urgent';
 
 export interface PaymentRequestLine {
-  poId: string; // References PurchaseOrder.id
-  poNumber: string;
+  poId: string; // References PurchaseOrder.id (or generated nonpo_* id for Without-PO lines)
+  lineType?: 'po' | 'non_po'; // Defaults to 'po' for backward compatibility
+  projectId?: string; // Per-line CommercialProject.id (supports multiple projects in one sheet)
+  projectName?: string; // Snapshot project display name
+  vendorName?: string; // Per-line vendor/payee name (supports multiple vendors / non-PO payees)
+  poNumber: string; // PO Number or 'Without PO' / Invoice Ref
   poDate: string;
   description: string;
   valueBeforeGst: number;

@@ -9,6 +9,7 @@ import {
   OtherProjectCost,
   PaymentRecord,
   PaymentRequestRecord,
+  PettyCashEntry,
   PurchaseOrder,
   QuoteRecord,
   RateAnalysisRecord,
@@ -16,7 +17,7 @@ import {
 import { DEFAULT_MARKUP_RULES } from '../utils/calculations';
 
 export const DB_NAME = 'fitoutrate_db';
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 interface FitOutRateDB extends DBSchema {
   materials: {
@@ -69,6 +70,11 @@ interface FitOutRateDB extends DBSchema {
     key: string;
     value: PaymentRequestRecord;
     indexes: { 'by-project': string; 'by-vendor': string; 'by-status': string; 'by-date': string };
+  };
+  pettyCashEntries: {
+    key: string;
+    value: PettyCashEntry;
+    indexes: { 'by-holder': string; 'by-date': string; 'by-project': string; 'by-type': string };
   };
   customColumns: {
     key: string;
@@ -171,6 +177,15 @@ function getDb(): Promise<IDBPDatabase<FitOutRateDB>> {
             prStore.createIndex('by-date', 'requestDate');
           }
         }
+        if (oldVersion < 4) {
+          if (!db.objectStoreNames.contains('pettyCashEntries')) {
+            const pcStore = db.createObjectStore('pettyCashEntries', { keyPath: 'id' });
+            pcStore.createIndex('by-holder', 'holderName');
+            pcStore.createIndex('by-date', 'entryDate');
+            pcStore.createIndex('by-project', 'projectId');
+            pcStore.createIndex('by-type', 'entryType');
+          }
+        }
       },
     });
   }
@@ -193,6 +208,7 @@ export const storageRepository = {
     payments: PaymentRecord[];
     otherCosts: OtherProjectCost[];
     paymentRequests: PaymentRequestRecord[];
+    pettyCashEntries: PettyCashEntry[];
     customColumns: CustomColumnDefinition[];
     settings: AppSettings;
   }> {
@@ -207,6 +223,7 @@ export const storageRepository = {
       payments,
       otherCosts,
       paymentRequests,
+      pettyCashEntries,
       customColumns,
       settingsEntry,
     ] = await Promise.all([
@@ -219,6 +236,7 @@ export const storageRepository = {
       db.getAll('payments'),
       db.getAll('otherCosts'),
       db.getAll('paymentRequests'),
+      db.getAll('pettyCashEntries'),
       db.getAll('customColumns'),
       db.get('meta', 'settings'),
     ]);
@@ -247,6 +265,9 @@ export const storageRepository = {
       ),
       paymentRequests: paymentRequests.sort((a, b) =>
         (b.requestDate || b.updatedAt || '').localeCompare(a.requestDate || a.updatedAt || '')
+      ),
+      pettyCashEntries: pettyCashEntries.sort((a, b) =>
+        (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || '')
       ),
       customColumns,
       settings: storedSettings
@@ -452,6 +473,25 @@ export const storageRepository = {
     await db.delete('paymentRequests', id);
   },
 
+  // --- Petty Cash Ledger ---
+  async savePettyCashEntry(record: PettyCashEntry): Promise<void> {
+    const db = await getDb();
+    await db.put('pettyCashEntries', record);
+  },
+
+  async savePettyCashEntriesBulk(records: PettyCashEntry[]): Promise<void> {
+    if (records.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('pettyCashEntries', 'readwrite');
+    await Promise.all(records.map((r) => tx.store.put(r)));
+    await tx.done;
+  },
+
+  async deletePettyCashEntry(id: string): Promise<void> {
+    const db = await getDb();
+    await db.delete('pettyCashEntries', id);
+  },
+
   async saveCustomColumn(col: CustomColumnDefinition): Promise<void> {
     const db = await getDb();
     await db.put('customColumns', col);
@@ -477,6 +517,7 @@ export const storageRepository = {
     payments?: PaymentRecord[];
     otherCosts?: OtherProjectCost[];
     paymentRequests?: PaymentRequestRecord[];
+    pettyCashEntries?: PettyCashEntry[];
     customColumns: CustomColumnDefinition[];
     settings: AppSettings;
   }): Promise<void> {
@@ -492,6 +533,7 @@ export const storageRepository = {
         'payments',
         'otherCosts',
         'paymentRequests',
+        'pettyCashEntries',
         'customColumns',
         'meta',
       ],
@@ -508,6 +550,7 @@ export const storageRepository = {
       tx.objectStore('payments').clear(),
       tx.objectStore('otherCosts').clear(),
       tx.objectStore('paymentRequests').clear(),
+      tx.objectStore('pettyCashEntries').clear(),
       tx.objectStore('customColumns').clear(),
     ]);
 
@@ -523,6 +566,7 @@ export const storageRepository = {
       ...(payload.payments || []).map((p) => tx.objectStore('payments').put(p)),
       ...(payload.otherCosts || []).map((c) => tx.objectStore('otherCosts').put(c)),
       ...(payload.paymentRequests || []).map((r) => tx.objectStore('paymentRequests').put(r)),
+      ...(payload.pettyCashEntries || []).map((e) => tx.objectStore('pettyCashEntries').put(e)),
       ...payload.customColumns.map((c) => tx.objectStore('customColumns').put(c)),
       tx.objectStore('meta').put({ key: 'settings', value: payload.settings }),
     ]);
@@ -543,6 +587,7 @@ export const storageRepository = {
         'payments',
         'otherCosts',
         'paymentRequests',
+        'pettyCashEntries',
         'customColumns',
       ],
       'readwrite'
@@ -557,6 +602,7 @@ export const storageRepository = {
       tx.objectStore('payments').clear(),
       tx.objectStore('otherCosts').clear(),
       tx.objectStore('paymentRequests').clear(),
+      tx.objectStore('pettyCashEntries').clear(),
       tx.objectStore('customColumns').clear(),
     ]);
     await tx.done;
@@ -608,6 +654,7 @@ export function validateBackupPayload(raw: unknown): {
     'payments',
     'otherCosts',
     'paymentRequests',
+    'pettyCashEntries',
   ];
   for (const key of optionalArrays) {
     if (obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -629,6 +676,7 @@ export function validateBackupPayload(raw: unknown): {
       payments: Array.isArray(obj.payments) ? obj.payments : [],
       otherCosts: Array.isArray(obj.otherCosts) ? obj.otherCosts : [],
       paymentRequests: Array.isArray(obj.paymentRequests) ? obj.paymentRequests : [],
+      pettyCashEntries: Array.isArray(obj.pettyCashEntries) ? obj.pettyCashEntries : [],
       customColumns: obj.customColumns,
       settings: { ...DEFAULT_SETTINGS, ...obj.settings },
     },

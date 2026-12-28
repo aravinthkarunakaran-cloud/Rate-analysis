@@ -9,7 +9,9 @@ import type {
   PurchaseOrder,
 } from '../types';
 import {
+  computePaymentRequestTotals,
   getPaymentAllocationSum,
+  getPaymentRequestDisplayMeta,
   isOtherCostIncludedInMargin,
   type ProjectCommercialSummary,
 } from '../utils/commercialCalculations';
@@ -79,14 +81,22 @@ function addFooters(doc: jsPDF, settings: AppSettings, label: string): void {
   }
 }
 
-export function exportPaymentRequestPdf(
+function renderPaymentRequestPage(
+  doc: jsPDF,
   pr: PaymentRequestRecord,
-  project: CommercialProject | undefined,
-  settings: AppSettings
+  projects: CommercialProject[],
+  settings: AppSettings,
+  startOnNewPage: boolean
 ): void {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  if (startOnNewPage) {
+    doc.addPage();
+  }
   const w = doc.internal.pageSize.getWidth();
   const margin = 14;
+  const projMap = new Map(projects.map((p) => [p.id, p]));
+  const meta = getPaymentRequestDisplayMeta(pr, projects);
+  const lines = pr.isAdvance ? [] : pr.lines || [];
+  const totals = computePaymentRequestTotals(lines, pr.isAdvance, pr.advanceAmount, pr.gstBasis);
   const basisLabel =
     pr.gstBasis === 'incl_gst' ? 'Including GST (Vendor Payable)' : 'Before GST (Excl. GST)';
 
@@ -112,7 +122,7 @@ export function exportPaymentRequestPdf(
   );
   doc.setFont('helvetica', 'normal');
   doc.text(
-    `GST Calculation Basis: ${basisLabel} · Request Type: ${pr.isAdvance ? 'Advance Payment Request' : 'Against Purchase Order(s)'}`,
+    `GST Basis: ${basisLabel} · Breakdown: ${meta.typeSummary}`,
     margin + 3,
     y + 8
   );
@@ -123,18 +133,18 @@ export function exportPaymentRequestPdf(
     startY: y,
     margin: { left: margin, right: margin },
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+    styles: { fontSize: 7.8, cellPadding: 2.1, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
     columnStyles: {
-      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 34 },
-      1: { cellWidth: 57 },
-      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 34 },
-      3: { cellWidth: 57 },
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 32 },
+      1: { cellWidth: 59 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 32 },
+      3: { cellWidth: 59 },
     },
     body: [
       ['Request Number', pr.requestNumber, 'Request Date', formatDateShort(pr.requestDate) || todayIsoDate()],
-      ['Project', `${project?.projectCode || ''} ${project?.projectName || ''}`.trim() || '-', 'Required By', formatDateShort(pr.requiredPaymentDate) || '-'],
-      ['Client Name', pr.clientName || project?.clientName || '-', 'Priority / Method', `${pr.priority} · ${pr.paymentMethod}`],
-      ['Vendor / Payee', pr.vendorName, 'Vendor Contact', pr.vendorContact || '-'],
+      ['Project(s)', meta.projectLabel, 'Required By', formatDateShort(pr.requiredPaymentDate) || '-'],
+      ['Client Name', meta.uniqueProjectIds.length === 1 ? (pr.clientName || projMap.get(meta.uniqueProjectIds[0])?.clientName || '-') : 'Multiple / Direct', 'Priority / Method', `${pr.priority} · ${pr.paymentMethod}`],
+      ['Vendor / Payee(s)', meta.vendorLabel, 'Vendor Contact', pr.vendorContact || '-'],
       ['Requested By', pr.requestedBy || '-', 'Bank Details', pr.bankDetails || '-'],
       ['Purpose', { content: pr.purpose || '-', colSpan: 3 }],
     ],
@@ -143,7 +153,7 @@ export function exportPaymentRequestPdf(
   y = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 40;
   y += 6;
 
-  // PO-wise breakdown table
+  // Line-wise breakdown table
   if (pr.isAdvance) {
     autoTable(doc, {
       startY: y,
@@ -163,40 +173,51 @@ export function exportPaymentRequestPdf(
       startY: y,
       margin: { left: margin, right: margin },
       theme: 'striped',
-      headStyles: { fillColor: [15, 118, 110], fontSize: 7.2, cellPadding: 2.2 },
-      styles: { fontSize: 7, cellPadding: 2, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [15, 118, 110], fontSize: 6.4, cellPadding: 1.9 },
+      styles: { fontSize: 6.2, cellPadding: 1.8, textColor: [30, 41, 59], overflow: 'linebreak' },
       showHead: 'everyPage',
       columnStyles: {
-        2: { halign: 'right' },
-        3: { halign: 'right' },
-        4: { halign: 'right' },
-        5: { halign: 'right' },
-        6: { halign: 'right' },
-        7: { halign: 'right', fontStyle: 'bold' },
-        8: { halign: 'right' },
+        0: { cellWidth: 23 },
+        1: { cellWidth: 24 },
+        2: { cellWidth: 23 },
+        3: { halign: 'right', cellWidth: 18 },
+        4: { halign: 'right', cellWidth: 19 },
+        5: { halign: 'right', cellWidth: 18 },
+        6: { halign: 'right', cellWidth: 18 },
+        7: { halign: 'right', fontStyle: 'bold', cellWidth: 20 },
+        8: { halign: 'right', cellWidth: 19 },
       },
       head: [[
-        'PO Number',
-        'PO Date',
+        'Type / Ref',
+        'Project',
+        'Vendor / Payee',
         'Before GST',
         'Incl. GST',
-        'Paid (Posted)',
-        'Actual Outstd.',
-        'Prior Pending*',
-        'Requested Now',
-        'Projected After',
+        'Paid',
+        'Outstd.',
+        'Requested',
+        'Proj. After',
       ]],
-      body: (pr.lines || []).map((l) => [
-        l.poNumber,
-        formatDateShort(l.poDate) || '-',
-        fmtPdfInr(l.valueBeforeGst),
-        fmtPdfInr(l.totalValueInclGst + l.adjustmentAmount),
-        fmtPdfInr(l.previousPayments),
-        fmtPdfInr(l.currentOutstanding),
-        fmtPdfInr(l.priorPendingApprovedRequests),
-        fmtPdfInr(l.requestedAmount),
-        fmtPdfInr(l.projectedOutstandingAfter),
-      ]),
+      body: lines.map((l) => {
+        const isNonPo = l.lineType === 'non_po';
+        const lineProjId = l.projectId || (isNonPo ? '' : pr.projectId);
+        const lineProjName =
+          l.projectName || (lineProjId ? projMap.get(lineProjId)?.projectName || '' : '') || (isNonPo ? 'General' : meta.projectLabel);
+        const refLabel = isNonPo
+          ? `[No PO] ${l.poNumber && l.poNumber !== 'Without PO' ? l.poNumber : (l.description || 'Direct').slice(0, 18)}`
+          : `[PO] ${l.poNumber}`;
+        return [
+          refLabel,
+          lineProjName,
+          l.vendorName || pr.vendorName || '-',
+          isNonPo ? '-' : fmtPdfInr(l.valueBeforeGst),
+          isNonPo ? '-' : fmtPdfInr(l.totalValueInclGst + l.adjustmentAmount),
+          isNonPo ? '-' : fmtPdfInr(l.previousPayments),
+          isNonPo ? '-' : fmtPdfInr(l.currentOutstanding),
+          fmtPdfInr(l.requestedAmount),
+          isNonPo ? '-' : fmtPdfInr(l.projectedOutstandingAfter),
+        ];
+      }),
     });
   }
 
@@ -204,24 +225,32 @@ export function exportPaymentRequestPdf(
   y += 4;
 
   // Summary box
+  const summaryBody: Array<Array<string | { content: string; styles: Record<string, unknown> }>> = [
+    ['Total PO Value (Snapshot)', fmtPdfInr(totals.totalPoValue)],
+    ['Actual Posted Payments Made', fmtPdfInr(totals.totalPreviousPayments)],
+    ['Actual Outstanding (Before Req.)', fmtPdfInr(totals.totalOutstandingBefore)],
+    ['Prior Pending/Approved* (Info)', fmtPdfInr(totals.totalPriorPending)],
+  ];
+  if (!pr.isAdvance && totals.totalNonPoAmount > 0) {
+    summaryBody.push(['Requested Against PO(s)', fmtPdfInr(totals.totalPoRequestedAmount)]);
+    summaryBody.push(['Without-PO / Direct Items', fmtPdfInr(totals.totalNonPoAmount)]);
+  }
+  summaryBody.push([
+    { content: 'TOTAL REQUESTED NOW', styles: { fillColor: [204, 251, 241], textColor: [17, 94, 89], fontStyle: 'bold' } },
+    { content: fmtPdfInr(totals.totalRequestedAmount), styles: { fillColor: [204, 251, 241], textColor: [17, 94, 89], fontStyle: 'bold', halign: 'right' } },
+  ]);
+  summaryBody.push(['Projected PO Outstd. After Req.', fmtPdfInr(totals.totalProjectedAfter)]);
+
   autoTable(doc, {
     startY: y,
-    margin: { left: w - margin - 96, right: margin },
+    margin: { left: w - margin - 98, right: margin },
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 2.3 },
+    styles: { fontSize: 7.8, cellPadding: 2.2 },
     columnStyles: {
-      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 58 },
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 60 },
       1: { halign: 'right', cellWidth: 38 },
     },
-    body: [
-      ['Total PO Value (Snapshot)', fmtPdfInr(pr.totalPoValueSnapshot)],
-      ['Actual Posted Payments Made', fmtPdfInr(pr.totalPreviousPaymentsSnapshot)],
-      ['Actual Outstanding (Before Req.)', fmtPdfInr(pr.totalOutstandingBeforeSnapshot)],
-      ['Prior Pending/Approved* (Info)', fmtPdfInr(pr.totalPriorPendingSnapshot)],
-      [{ content: 'TOTAL REQUESTED NOW', styles: { fillColor: [204, 251, 241], textColor: [17, 94, 89], fontStyle: 'bold' } },
-       { content: fmtPdfInr(pr.totalRequestedAmount), styles: { fillColor: [204, 251, 241], textColor: [17, 94, 89], fontStyle: 'bold', halign: 'right' } }],
-      ['Projected Outstanding After Req.', fmtPdfInr(pr.totalProjectedAfterSnapshot)],
-    ],
+    body: summaryBody,
   });
 
   y = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 35;
@@ -230,7 +259,7 @@ export function exportPaymentRequestPdf(
   doc.setFontSize(7);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    '* Prior Submitted / Approved requests are shown for reference only and are NOT deducted from actual PO outstanding.',
+    '* Prior Submitted / Approved requests are shown for reference only and are NOT deducted from actual PO outstanding. Without-PO items do not affect PO balances.',
     margin,
     y
   );
@@ -274,9 +303,102 @@ export function exportPaymentRequestPdf(
     doc.setTextColor(100, 116, 139);
     doc.text(s.name || '______________________', x, y + 23.5);
   });
+}
 
+export function exportPaymentRequestPdf(
+  pr: PaymentRequestRecord,
+  projectOrProjects: CommercialProject | CommercialProject[] | undefined,
+  settings: AppSettings
+): void {
+  const projects = Array.isArray(projectOrProjects)
+    ? projectOrProjects
+    : projectOrProjects
+      ? [projectOrProjects]
+      : [];
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  renderPaymentRequestPage(doc, pr, projects, settings, false);
   addFooters(doc, settings, `Payment Request ${pr.requestNumber} · Generated ${todayIsoDate()}`);
   doc.save(`${pr.requestNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+}
+
+/**
+ * Exports multiple selected Payment Requests as one combined A4 PDF:
+ * - Page 1: Batch Summary cover page listing all selected requests + grand total
+ * - Following pages: Individual formatted Payment Request Sheet for each request
+ */
+export function exportPaymentRequestsBatchPdf(
+  prs: PaymentRequestRecord[],
+  projects: CommercialProject[],
+  settings: AppSettings
+): void {
+  if (prs.length === 0) return;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const w = doc.internal.pageSize.getWidth();
+  const margin = 14;
+
+  const grandTotal = prs.reduce((acc, pr) => {
+    const t = computePaymentRequestTotals(pr.isAdvance ? [] : pr.lines || [], pr.isAdvance, pr.advanceAmount, pr.gstBasis);
+    return acc + t.totalRequestedAmount;
+  }, 0);
+
+  let y = drawHeader(
+    doc,
+    settings,
+    'BATCH PAYMENT REQUEST SUMMARY',
+    `${prs.length} REQUEST${prs.length === 1 ? '' : 'S'}`,
+    `Total: ${fmtPdfInr(grandTotal)}`
+  );
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, y, w - margin * 2, 12, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Generated: ${todayIsoDate()}  ·  Requests Included: ${prs.length}  ·  Grand Total Requested: ${fmtPdfInr(grandTotal)}`, margin + 3, y + 5.2);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text('NOTE: Approval documents only. Actual payments must be posted in the Payment Register to reduce PO outstanding.', margin + 3, y + 9.4);
+  y += 16;
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin },
+    theme: 'striped',
+    headStyles: { fillColor: [15, 23, 42], fontSize: 7.2, cellPadding: 2.2 },
+    styles: { fontSize: 7, cellPadding: 2, textColor: [30, 41, 59] },
+    columnStyles: {
+      6: { halign: 'right', fontStyle: 'bold' },
+    },
+    head: [['Req No.', 'Date', 'Project(s)', 'Vendor / Payee(s)', 'Type', 'Status', 'Requested (INR)']],
+    body: [
+      ...prs.map((pr) => {
+        const meta = getPaymentRequestDisplayMeta(pr, projects);
+        const t = computePaymentRequestTotals(pr.isAdvance ? [] : pr.lines || [], pr.isAdvance, pr.advanceAmount, pr.gstBasis);
+        return [
+          pr.requestNumber,
+          formatDateShort(pr.requestDate) || '-',
+          meta.projectLabel,
+          meta.vendorLabel,
+          meta.typeSummary,
+          pr.status,
+          fmtPdfInr(t.totalRequestedAmount),
+        ];
+      }),
+      [
+        { content: 'GRAND TOTAL', colSpan: 6, styles: { fontStyle: 'bold', fillColor: [204, 251, 241], textColor: [17, 94, 89], halign: 'right' } },
+        { content: fmtPdfInr(grandTotal), styles: { fontStyle: 'bold', fillColor: [204, 251, 241], textColor: [17, 94, 89], halign: 'right' } },
+      ],
+    ],
+  });
+
+  prs.forEach((pr) => {
+    renderPaymentRequestPage(doc, pr, projects, settings, true);
+  });
+
+  addFooters(doc, settings, `Batch Payment Requests (${prs.length}) · Generated ${todayIsoDate()}`);
+  doc.save(`Payment_Requests_Batch_${prs.length}_${todayIsoDate()}.pdf`);
 }
 
 export function exportProjectCommercialSummaryPdf(
