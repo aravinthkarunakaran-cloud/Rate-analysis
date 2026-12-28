@@ -5,6 +5,8 @@ import type {
   LabourRecord,
   MarkupRule,
   MaterialRecord,
+  QuoteCustomFieldValue,
+  QuoteRecord,
   RateAnalysisRecord,
   RateHistoryEntry,
 } from '../types/index.ts';
@@ -430,7 +432,110 @@ export function mergeSettings(
     )
       .sort((a, b) => a.order - b.order)
       .map((m, i) => ({ ...m, order: i + 1 })),
+    defaultQuoteGstRate: mergeScalar(
+      base.defaultQuoteGstRate,
+      local.defaultQuoteGstRate,
+      remote.defaultQuoteGstRate
+    ),
     lastBackupAt: mergeScalar(base.lastBackupAt, local.lastBackupAt, remote.lastBackupAt),
     hasSeededSampleData: local.hasSeededSampleData || remote.hasSeededSampleData,
   };
 }
+
+function mergeQuoteCustomFields(
+  base: Record<string, QuoteCustomFieldValue> | undefined,
+  local: Record<string, QuoteCustomFieldValue> | undefined,
+  remote: Record<string, QuoteCustomFieldValue> | undefined
+): Record<string, QuoteCustomFieldValue> {
+  const b = base || {};
+  const l = local || {};
+  const r = remote || {};
+  const keys = new Set([...Object.keys(b), ...Object.keys(l), ...Object.keys(r)]);
+  const out: Record<string, QuoteCustomFieldValue> = {};
+
+  for (const key of keys) {
+    const inB = key in b;
+    const inL = key in l;
+    const inR = key in r;
+    const localChanged = inL !== inB || (inL && inB && !areValuesEqual(l[key], b[key]));
+    const remoteChanged = inR !== inB || (inR && inB && !areValuesEqual(r[key], b[key]));
+
+    if (localChanged && !remoteChanged) {
+      if (inL) out[key] = l[key];
+    } else if (!localChanged && remoteChanged) {
+      if (inR) out[key] = r[key];
+    } else if (localChanged && remoteChanged) {
+      if (inL) out[key] = l[key];
+    } else if (inR) {
+      out[key] = r[key];
+    } else if (inL) {
+      out[key] = l[key];
+    }
+  }
+  return out;
+}
+
+/**
+ * 3-way conflict-free merge for QuoteRecord.
+ */
+export function mergeQuoteRecord(
+  base: QuoteRecord | null | undefined,
+  local: QuoteRecord,
+  remote: QuoteRecord
+): QuoteRecord {
+  if (!base) {
+    return {
+      ...local,
+      linkedAnalysisIds: Array.from(
+        new Set([...(remote.linkedAnalysisIds || []), ...(local.linkedAnalysisIds || [])])
+      ),
+      customFields: { ...(remote.customFields || {}), ...(local.customFields || {}) },
+      createdAt: remote.createdAt || local.createdAt,
+    };
+  }
+  const boqValue = mergeScalar(base.boqValue, local.boqValue, remote.boqValue);
+  const designFee = mergeScalar(base.designFee, local.designFee, remote.designFee);
+  const pmcFee = mergeScalar(base.pmcFee, local.pmcFee, remote.pmcFee);
+  const gstRate = mergeScalar(base.gstRate, local.gstRate, remote.gstRate);
+  const baseVal = Math.round((Math.max(0, boqValue) + Math.max(0, designFee) + Math.max(0, pmcFee)) * 100) / 100;
+  const gstAmount = Math.round(((baseVal * Math.max(0, Math.min(100, gstRate))) / 100) * 100) / 100;
+  const totalValue = Math.round((baseVal + gstAmount) * 100) / 100;
+
+  return {
+    id: remote.id || local.id,
+    quoteId: mergeScalar(base.quoteId, local.quoteId, remote.quoteId),
+    firmName: mergeScalar(base.firmName, local.firmName, remote.firmName),
+    projectName: mergeScalar(base.projectName, local.projectName, remote.projectName),
+    boqVersion: mergeScalar(base.boqVersion, local.boqVersion, remote.boqVersion),
+    revisionGroupId: mergeScalar(base.revisionGroupId, local.revisionGroupId, remote.revisionGroupId),
+    parentQuoteId: mergeScalar(base.parentQuoteId, local.parentQuoteId, remote.parentQuoteId),
+    dateSubmitted: mergeScalar(base.dateSubmitted, local.dateSubmitted, remote.dateSubmitted),
+    dateDrawingReceived: mergeScalar(
+      base.dateDrawingReceived,
+      local.dateDrawingReceived,
+      remote.dateDrawingReceived
+    ),
+    status: mergeScalar(base.status, local.status, remote.status),
+    boqType: mergeScalar(base.boqType, local.boqType, remote.boqType),
+    boqValue,
+    designFee,
+    pmcFee,
+    gstRate,
+    gstAmount,
+    totalValue,
+    remarks: mergeScalar(base.remarks, local.remarks, remote.remarks),
+    archived: mergeScalar(base.archived, local.archived, remote.archived),
+    linkedAnalysisIds: mergeScalar(
+      base.linkedAnalysisIds || [],
+      local.linkedAnalysisIds || [],
+      remote.linkedAnalysisIds || []
+    ),
+    customFields: mergeQuoteCustomFields(base.customFields, local.customFields, remote.customFields),
+    createdAt: remote.createdAt || local.createdAt,
+    updatedAt:
+      remote.updatedAt && local.updatedAt && remote.updatedAt > local.updatedAt
+        ? remote.updatedAt
+        : local.updatedAt || remote.updatedAt,
+  };
+}
+

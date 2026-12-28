@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Briefcase,
   Columns3,
   Copy,
   FilePlus2,
@@ -150,6 +151,8 @@ export const RateAnalysisBuilderView: React.FC = () => {
     setActiveAnalysisId,
     materials,
     labour,
+    quotes,
+    setRoute,
     customColumns,
     settings,
     createBlankAnalysis,
@@ -159,6 +162,14 @@ export const RateAnalysisBuilderView: React.FC = () => {
     deleteAnalysis,
     pushToast,
   } = useApp();
+
+  const linkedQuotes = useMemo(
+    () =>
+      activeAnalysisId
+        ? quotes.filter((q) => (q.linkedAnalysisIds || []).includes(activeAnalysisId))
+        : [],
+    [quotes, activeAnalysisId]
+  );
 
   const analysisCols = useMemo(
     () => customColumns.filter((c) => c.scope === 'analysis'),
@@ -570,6 +581,23 @@ export const RateAnalysisBuilderView: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-[1520px] space-y-5 pb-10">
+      {linkedQuotes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs text-teal-900">
+          <Briefcase className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+          <span className="font-medium">Linked in Quotes:</span>
+          {linkedQuotes.map((q) => (
+            <button
+              key={q.id}
+              type="button"
+              onClick={() => setRoute('quotes', q.id)}
+              className="rounded border border-teal-300 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-teal-800 hover:bg-teal-100 whitespace-nowrap"
+            >
+              {q.quoteId} · {q.boqVersion} ({q.firmName})
+              {q.archived ? ' [Archived]' : ''}
+            </button>
+          ))}
+        </div>
+      )}
       {/* Top Action Bar */}
       <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 xl:flex-row xl:items-center">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">

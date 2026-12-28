@@ -18,6 +18,7 @@
         "includeSignatureBlock": { "type": "boolean" },
         "signatureLabels": { "type": "array" },
         "defaultMarkups": { "type": "array" },
+        "defaultQuoteGstRate": { "type": "number" },
         "lastBackupAt": { "type": "string", "maxLength": 64 },
         "hasImportedWorkingSheet": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -99,16 +100,48 @@
       },
       "required": ["ownerId", "id", "analysisCode", "unit", "analysisQuantity", "status", "rows", "markups", "createdAt", "updatedAt"]
     },
-    "CustomColumnDefinition": {
-      "title": "CustomColumnDefinition",
-      "description": "User-defined custom column schema for material, labour, or analysis tables.",
+    "QuoteRecord": {
+      "title": "QuoteRecord",
+      "description": "Tender and quote tracking record with GST-exclusive pricing, revision linkage, linked rate analyses, and custom fields.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "scope": { "type": "string", "enum": ["material", "labour", "analysis"] },
+        "quoteId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "firmName": { "type": "string", "maxLength": 200 },
+        "projectName": { "type": "string", "maxLength": 240 },
+        "boqVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "revisionGroupId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentQuoteId": { "type": "string", "maxLength": 128 },
+        "dateSubmitted": { "type": "string", "maxLength": 32 },
+        "dateDrawingReceived": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Won", "BOQ Pending", "Under Negotiation", "Dropped"] },
+        "boqType": { "type": "string", "enum": ["Pakka", "Google Sheet", "Client Provided BOQ"] },
+        "boqValue": { "type": "number" },
+        "designFee": { "type": "number" },
+        "pmcFee": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalValue": { "type": "number" },
+        "remarks": { "type": "string", "maxLength": 2000 },
+        "archived": { "type": "boolean" },
+        "linkedAnalysisIds": { "type": "array" },
+        "customFields": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "quoteId", "firmName", "projectName", "boqVersion", "revisionGroupId", "status", "boqType", "boqValue", "designFee", "pmcFee", "gstRate", "gstAmount", "totalValue", "archived", "createdAt", "updatedAt"]
+    },
+    "CustomColumnDefinition": {
+      "title": "CustomColumnDefinition",
+      "description": "User-defined custom column schema for material, labour, analysis, or quote tables.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["material", "labour", "analysis", "quote"] },
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "dataType": { "type": "string", "enum": ["text", "number", "currency", "percentage", "date", "dropdown"] },
+        "dataType": { "type": "string", "enum": ["text", "number", "currency", "percentage", "date", "dropdown", "checkbox"] },
         "dropdownOptions": { "type": "array" },
         "calcRule": { "type": "string", "enum": ["informational", "add_fixed_to_row", "add_percent_to_row", "subtract_percent_from_row", "multiply_qty_percent"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -133,6 +166,10 @@
     "/workspaces/{userId}/analyses/{analysisId}": {
       "schema": { "$ref": "RateAnalysisRecord" },
       "description": "Owner-scoped Rate Analysis records with rows, markups, and revision history."
+    },
+    "/workspaces/{userId}/quotes/{quoteId}": {
+      "schema": { "$ref": "QuoteRecord" },
+      "description": "Owner-scoped Quote Tracking and tender records."
     },
     "/workspaces/{userId}/customColumns/{columnId}": {
       "schema": { "$ref": "CustomColumnDefinition" },

@@ -25,6 +25,7 @@ const DATA_TYPES: Array<{ value: CustomColumnDataType; label: string }> = [
   { value: 'percentage', label: 'Percentage (%)' },
   { value: 'date', label: 'Date' },
   { value: 'dropdown', label: 'Dropdown List' },
+  { value: 'checkbox', label: 'Checkbox (Yes / No)' },
 ];
 
 const CALC_RULES: Array<{ value: CustomColumnCalcRule; label: string }> = [
@@ -56,7 +57,9 @@ export const CustomColumnManager: React.FC<CustomColumnManagerProps> = ({
       ? 'Material Rate Library'
       : scope === 'labour'
         ? 'Labour Rate Library'
-        : 'Rate Analysis Table';
+        : scope === 'quote'
+          ? 'Quote Tracking Register'
+          : 'Rate Analysis Table';
 
   const resetForm = () => {
     setEditingId(null);
@@ -154,7 +157,9 @@ export const CustomColumnManager: React.FC<CustomColumnManagerProps> = ({
                 placeholder={
                   scope === 'analysis'
                     ? 'e.g. Freight, Handling, Wastage %'
-                    : 'e.g. Manufacturer Code, Wastage %'
+                    : scope === 'quote'
+                      ? 'e.g. Tender Ref, Architect Name, Priority'
+                      : 'e.g. Manufacturer Code, Wastage %'
                 }
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
               />

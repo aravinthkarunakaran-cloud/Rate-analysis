@@ -86,13 +86,14 @@ export const MaterialFormModal: React.FC<MaterialFormModalProps> = ({
       setRemarks('');
       const initialFields: Record<string, string | number> = {};
       for (const col of matCols) {
+        const defVal = typeof col.defaultValue === 'boolean' ? '' : col.defaultValue;
         if (col.id === 'cc_mat_wastage' || /wastage/i.test(col.name)) {
           initialFields[col.id] =
-            col.defaultValue !== undefined && col.defaultValue !== ''
-              ? col.defaultValue
+            defVal !== undefined && defVal !== ''
+              ? defVal
               : DEFAULT_MATERIAL_WASTAGE_PCT;
-        } else if (col.defaultValue !== undefined && col.defaultValue !== '') {
-          initialFields[col.id] = col.defaultValue;
+        } else if (defVal !== undefined && defVal !== '') {
+          initialFields[col.id] = defVal;
         }
       }
       setCustomFields(initialFields);

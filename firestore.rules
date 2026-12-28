@@ -89,7 +89,8 @@ service cloud.firestore {
           'companyAddress', 'defaultPreparedBy', 'defaultReportTitle',
           'currencyCode', 'currencySymbol', 'decimalPrecision',
           'includeSignatureBlock', 'signatureLabels', 'defaultMarkups',
-          'lastBackupAt', 'hasImportedWorkingSheet', 'createdAt', 'updatedAt'
+          'defaultQuoteGstRate', 'lastBackupAt', 'hasImportedWorkingSheet',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.memberIds is list
@@ -108,6 +109,7 @@ service cloud.firestore {
         && data.decimalPrecision is int && data.decimalPrecision >= 0 && data.decimalPrecision <= 6
         && (!('includeSignatureBlock' in data) || data.includeSignatureBlock is bool)
         && (!('hasImportedWorkingSheet' in data) || data.hasImportedWorkingSheet is bool)
+        && (!('defaultQuoteGstRate' in data) || (data.defaultQuoteGstRate is number && data.defaultQuoteGstRate >= 0 && data.defaultQuoteGstRate <= 100))
         && isValidOptionalString(data, 'lastBackupAt', 64)
         && isValidOptionalStringList(data, 'signatureLabels', 5)
         && isValidOptionalMapList(data, 'defaultMarkups', 30)
@@ -220,6 +222,51 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidQuote(data, quoteDocId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'quoteId', 'firmName', 'projectName',
+          'boqVersion', 'revisionGroupId', 'dateSubmitted',
+          'dateDrawingReceived', 'status', 'boqType', 'boqValue',
+          'designFee', 'pmcFee', 'gstRate', 'gstAmount', 'totalValue',
+          'remarks', 'archived', 'linkedAnalysisIds', 'customFields',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'quoteId', 'firmName', 'projectName',
+          'boqVersion', 'revisionGroupId', 'parentQuoteId', 'dateSubmitted',
+          'dateDrawingReceived', 'status', 'boqType', 'boqValue',
+          'designFee', 'pmcFee', 'gstRate', 'gstAmount', 'totalValue',
+          'remarks', 'archived', 'linkedAnalysisIds', 'customFields',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.id == quoteDocId
+        && isValidId(data.id)
+        && data.quoteId is string && data.quoteId.size() >= 1 && data.quoteId.size() <= 64
+        && data.firmName is string && data.firmName.size() <= 200
+        && data.projectName is string && data.projectName.size() <= 240
+        && data.boqVersion is string && data.boqVersion.size() >= 1 && data.boqVersion.size() <= 32
+        && isValidId(data.revisionGroupId)
+        && (!('parentQuoteId' in data) || (data.parentQuoteId is string && data.parentQuoteId.size() <= 128))
+        && data.dateSubmitted is string && data.dateSubmitted.size() <= 32
+        && data.dateDrawingReceived is string && data.dateDrawingReceived.size() <= 32
+        && data.status in ['Won', 'BOQ Pending', 'Under Negotiation', 'Dropped']
+        && data.boqType in ['Pakka', 'Google Sheet', 'Client Provided BOQ']
+        && data.boqValue is number && data.boqValue >= 0
+        && data.designFee is number && data.designFee >= 0
+        && data.pmcFee is number && data.pmcFee >= 0
+        && data.gstRate is number && data.gstRate >= 0 && data.gstRate <= 100
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalValue is number && data.totalValue >= 0
+        && data.remarks is string && data.remarks.size() <= 2000
+        && data.archived is bool
+        && data.linkedAnalysisIds is list && data.linkedAnalysisIds.size() <= 100
+        && (data.linkedAnalysisIds.size() == 0 || data.linkedAnalysisIds[0] is string)
+        && data.customFields is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCustomColumn(data, columnId) {
       return data.keys().hasAll([
           'ownerId', 'id', 'scope', 'name', 'dataType', 'createdAt', 'updatedAt'
@@ -231,9 +278,9 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.id == columnId
         && isValidId(data.id)
-        && data.scope in ['material', 'labour', 'analysis']
+        && data.scope in ['material', 'labour', 'analysis', 'quote']
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.dataType in ['text', 'number', 'currency', 'percentage', 'date', 'dropdown']
+        && data.dataType in ['text', 'number', 'currency', 'percentage', 'date', 'dropdown', 'checkbox']
         && isValidOptionalStringList(data, 'dropdownOptions', 50)
         && (!('calcRule' in data) || data.calcRule in [
           'informational', 'add_fixed_to_row', 'add_percent_to_row',
@@ -269,8 +316,8 @@ service cloud.firestore {
           'memberIds', 'invitedEmails', 'companyName', 'companyAddress',
           'defaultPreparedBy', 'defaultReportTitle', 'currencyCode',
           'currencySymbol', 'decimalPrecision', 'includeSignatureBlock',
-          'signatureLabels', 'defaultMarkups', 'lastBackupAt',
-          'hasImportedWorkingSheet', 'updatedAt'
+          'signatureLabels', 'defaultMarkups', 'defaultQuoteGstRate',
+          'lastBackupAt', 'hasImportedWorkingSheet', 'updatedAt'
         ]);
     }
 
@@ -286,7 +333,8 @@ service cloud.firestore {
           'companyName', 'companyAddress', 'defaultPreparedBy',
           'defaultReportTitle', 'currencyCode', 'currencySymbol',
           'decimalPrecision', 'includeSignatureBlock', 'signatureLabels',
-          'defaultMarkups', 'lastBackupAt', 'hasImportedWorkingSheet', 'updatedAt'
+          'defaultMarkups', 'defaultQuoteGstRate', 'lastBackupAt',
+          'hasImportedWorkingSheet', 'updatedAt'
         ]);
     }
 
@@ -386,6 +434,35 @@ service cloud.firestore {
             'rows', 'markups', 'revisions', 'updatedAt'
           ]);
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(analysisId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /quotes/{quoteDocId} {
+        allow get: if isValidId(workspaceId) && isValidId(quoteDocId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId) && isValidId(quoteDocId)
+          && isValidQuote(incoming(), quoteDocId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId) && isValidId(quoteDocId)
+          && isValidQuote(incoming(), quoteDocId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'quoteId', 'firmName', 'projectName', 'boqVersion',
+            'revisionGroupId', 'parentQuoteId', 'dateSubmitted',
+            'dateDrawingReceived', 'status', 'boqType', 'boqValue',
+            'designFee', 'pmcFee', 'gstRate', 'gstAmount', 'totalValue',
+            'remarks', 'archived', 'linkedAnalysisIds', 'customFields',
+            'updatedAt'
+          ])
+          && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(quoteDocId) && isWorkspaceMember(workspaceId);
       }
 
       match /customColumns/{columnId} {

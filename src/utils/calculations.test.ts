@@ -12,9 +12,28 @@ import {
   haveAnalysisContentsChanged,
   mergeLabourRecord,
   mergeMaterialRecord,
+  mergeQuoteRecord,
   mergeRateAnalysis,
   mergeSettings,
 } from './mergeSync.ts';
+import {
+  calculateQuoteTotals,
+  computeQuoteDashboardMetrics,
+  filterQuotes,
+  generateNextQuoteId,
+  getLatestVersionQuotes,
+  getQuoteRevisionHistory,
+  parseBoqVersionNumber,
+  suggestNextBoqVersion,
+} from './quoteCalculations.ts';
+import {
+  autoDetectQuoteColumnMapping,
+  buildQuoteImportPreview,
+  buildQuotesCsvString,
+  csvEscapeCell,
+  parseSpreadsheetDate,
+  resolveQuoteImportBatch,
+} from '../services/quoteExportService.ts';
 import { calculateCarpentryStorage } from './carpentry.ts';
 import { computeCuttingSchedule } from './cuttingSchedule.ts';
 import { explodeBomProject } from '../services/bomExportService.ts';
@@ -27,7 +46,14 @@ import {
 } from './formatters.ts';
 import { parseBulkAnalysesFromSpreadsheet } from '../services/excelService.ts';
 import { validateBackupPayload } from '../db/database.ts';
-import type { BomProject, CustomColumnDefinition, LabourRecord, MaterialRecord, RateAnalysisRecord } from '../types/index.ts';
+import type {
+  BomProject,
+  CustomColumnDefinition,
+  LabourRecord,
+  MaterialRecord,
+  QuoteRecord,
+  RateAnalysisRecord,
+} from '../types/index.ts';
 
 // 1. Standard Rockwool rate analysis matches working sheet math (18.38 + 3.00 = 21.38 + 15% OH = 24.587)
 const rockwool = calculateAnalysis({
@@ -1270,4 +1296,289 @@ const mergedSet = mergeSettings(
 assert.equal(mergedSet.companyName, 'New Co');
 assert.equal(mergedSet.defaultPreparedBy, 'Aravinth');
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, and backup tests passed.');
+// 17. Quote Tracking GST-exclusive calculations (no double GST, clamping, zero values)
+const qCalc = calculateQuoteTotals({
+  boqValue: 100000,
+  designFee: 15000,
+  pmcFee: 5000,
+  gstRate: 18,
+});
+assert.equal(qCalc.baseQuoteValue, 120000);
+assert.equal(qCalc.gstRate, 18);
+assert.equal(qCalc.gstAmount, 21600);
+assert.equal(qCalc.totalValue, 141600);
+
+const qZero = calculateQuoteTotals({ boqValue: -500, designFee: 0, pmcFee: 0, gstRate: 18 });
+assert.equal(qZero.baseQuoteValue, 0);
+assert.equal(qZero.gstAmount, 0);
+assert.equal(qZero.totalValue, 0);
+
+const qClamp = calculateQuoteTotals({ boqValue: 1000, designFee: 0, pmcFee: 0, gstRate: 150 });
+assert.equal(qClamp.gstRate, 100);
+assert.equal(qClamp.gstAmount, 1000);
+assert.equal(qClamp.totalValue, 2000);
+
+// 18. Quote ID & BOQ Version generators + revision deduplication
+assert.equal(generateNextQuoteId([]), 'QT-0001');
+assert.equal(generateNextQuoteId(['QT-0004', 'QT-0012']), 'QT-0013');
+assert.equal(parseBoqVersionNumber('V1'), 1);
+assert.equal(parseBoqVersionNumber('v3'), 3);
+assert.equal(parseBoqVersionNumber('Rev 2'), 2);
+assert.equal(suggestNextBoqVersion(['V1']), 'V2');
+assert.equal(suggestNextBoqVersion(['V1', 'V2', 'V3']), 'V4');
+
+const baseQuote: QuoteRecord = {
+  id: 'q1',
+  quoteId: 'QT-0001',
+  firmName: 'Acme Corp',
+  projectName: 'HQ Fit-Out',
+  boqVersion: 'V1',
+  revisionGroupId: 'grp_acme',
+  dateSubmitted: '2026-10-10',
+  dateDrawingReceived: '2026-10-01',
+  status: 'Under Negotiation',
+  boqType: 'Pakka',
+  boqValue: 100000,
+  designFee: 10000,
+  pmcFee: 5000,
+  gstRate: 18,
+  gstAmount: 20700,
+  totalValue: 135700,
+  remarks: 'Initial submission',
+  archived: false,
+  linkedAnalysisIds: ['ra_a'],
+  customFields: {},
+  createdAt: '2026-10-10T10:00:00.000Z',
+  updatedAt: '2026-10-10T10:00:00.000Z',
+};
+const quoteV2: QuoteRecord = {
+  ...baseQuote,
+  id: 'q2',
+  quoteId: 'QT-0002',
+  boqVersion: 'V2',
+  parentQuoteId: 'q1',
+  dateSubmitted: '2026-10-20',
+  status: 'Won',
+  boqValue: 120000,
+  gstAmount: 24300,
+  totalValue: 159300,
+  createdAt: '2026-10-20T10:00:00.000Z',
+  updatedAt: '2026-10-21T10:00:00.000Z',
+};
+const quoteDropped: QuoteRecord = {
+  ...baseQuote,
+  id: 'q3',
+  quoteId: 'QT-0003',
+  firmName: 'Beta Ltd',
+  projectName: 'Retail Store',
+  revisionGroupId: 'grp_beta',
+  dateSubmitted: '2026-11-05',
+  status: 'Dropped',
+  boqType: 'Google Sheet',
+  boqValue: 50000,
+  designFee: 0,
+  pmcFee: 0,
+  gstAmount: 9000,
+  totalValue: 59000,
+};
+const quotePending: QuoteRecord = {
+  ...baseQuote,
+  id: 'q4',
+  quoteId: 'QT-0004',
+  firmName: 'Gamma Inc',
+  projectName: 'Branch Office',
+  revisionGroupId: 'grp_gamma',
+  dateSubmitted: '2026-11-15',
+  status: 'BOQ Pending',
+  boqType: 'Client Provided BOQ',
+  boqValue: 80000,
+  designFee: 0,
+  pmcFee: 0,
+  gstAmount: 14400,
+  totalValue: 94400,
+};
+const quoteArchived: QuoteRecord = {
+  ...baseQuote,
+  id: 'q5',
+  quoteId: 'QT-0005',
+  revisionGroupId: 'grp_arch',
+  status: 'Won',
+  archived: true,
+  totalValue: 999999,
+};
+
+const sampleQuotes = [baseQuote, quoteV2, quoteDropped, quotePending, quoteArchived];
+const latestActive = getLatestVersionQuotes(sampleQuotes.filter((q) => !q.archived));
+assert.equal(latestActive.length, 3); // q2 replaces q1, plus q3 and q4
+assert.ok(latestActive.some((q) => q.id === 'q2'));
+assert.ok(!latestActive.some((q) => q.id === 'q1'));
+assert.deepEqual(
+  getQuoteRevisionHistory(sampleQuotes, quoteV2).map((q) => q.id),
+  ['q1', 'q2']
+);
+
+// 19. Quote Dashboard KPIs (win rate excludes Pending/Negotiation, latest vs all mode, zero closed)
+const dashLatest = computeQuoteDashboardMetrics(sampleQuotes, { versionMode: 'latest' });
+assert.equal(dashLatest.totalQuotes, 3);
+assert.equal(dashLatest.wonQuotes, 1);
+assert.equal(dashLatest.droppedQuotes, 1);
+assert.equal(dashLatest.boqPending, 1);
+assert.equal(dashLatest.underNegotiation, 0);
+assert.equal(dashLatest.totalQuotedValue, 159300 + 59000 + 94400);
+assert.equal(dashLatest.totalWonValue, 159300);
+assert.equal(dashLatest.winRate, 50); // 1 / (1 + 1) * 100
+
+const dashAll = computeQuoteDashboardMetrics(sampleQuotes, { versionMode: 'all' });
+assert.equal(dashAll.totalQuotes, 4); // excludes archived q5
+assert.equal(dashAll.underNegotiation, 1);
+assert.equal(dashAll.totalQuotedValue, 135700 + 159300 + 59000 + 94400);
+
+const dashNoClosed = computeQuoteDashboardMetrics([quotePending], { versionMode: 'latest' });
+assert.equal(dashNoClosed.winRate, null);
+
+const filteredFirm = filterQuotes(sampleQuotes, {
+  search: '',
+  status: 'All',
+  boqType: 'All',
+  firmName: 'Acme Corp',
+  dateFrom: '',
+  dateTo: '',
+  includeArchived: false,
+});
+assert.equal(filteredFirm.length, 2);
+
+// 20. Spreadsheet date parsing, column mapping, import preview & duplicate strategies
+assert.equal(parseSpreadsheetDate(46022), '2025-12-31'); // Excel serial check
+assert.equal(parseSpreadsheetDate('15/10/2026'), '2026-10-15');
+assert.equal(parseSpreadsheetDate('2026-10-15'), '2026-10-15');
+assert.equal(parseSpreadsheetDate('not-a-date'), null);
+
+const quoteCustomCols: CustomColumnDefinition[] = [
+  {
+    id: 'cc_q_tender',
+    scope: 'quote',
+    name: 'Site Visit Done',
+    dataType: 'checkbox',
+    calcRule: 'informational',
+    createdAt: '',
+    updatedAt: '',
+  },
+];
+const detectedMap = autoDetectQuoteColumnMapping(
+  ['Quote ID', 'Client Firm', 'Project', 'Version', 'Submission Date', 'Status', 'BOQ Type', 'BOQ Value', 'GST %', 'Site Visit Done'],
+  quoteCustomCols
+);
+assert.equal(detectedMap.quoteId, 'Quote ID');
+assert.equal(detectedMap.firmName, 'Client Firm');
+assert.equal(detectedMap['custom:cc_q_tender'], 'Site Visit Done');
+
+const previewRows = buildQuoteImportPreview(
+  [
+    {
+      'Quote ID': 'QT-0002', // duplicate of quoteV2
+      'Client Firm': 'Acme Corp',
+      Project: 'HQ Fit-Out',
+      Version: 'V2',
+      'Submission Date': '20/10/2026',
+      Status: 'Won',
+      'BOQ Type': 'Pakka',
+      'BOQ Value': '130000',
+      'GST %': '18',
+      'Site Visit Done': 'Yes',
+    },
+    {
+      'Quote ID': 'QT-0099',
+      'Client Firm': 'Delta Studios',
+      Project: 'Flagship Showroom',
+      Version: 'V1',
+      'Submission Date': 46022,
+      Status: 'Under Negotiation',
+      'BOQ Type': 'Google Sheet',
+      'BOQ Value': '250000',
+      'GST %': '18',
+      'Site Visit Done': 'No',
+    },
+    {
+      'Quote ID': 'QT-0100',
+      'Client Firm': '', // missing required firm name
+      Project: 'Bad Row',
+      'BOQ Value': '1000',
+    },
+  ],
+  detectedMap,
+  {
+    existingQuotes: sampleQuotes,
+    customColumns: quoteCustomCols,
+    defaultGstRate: 18,
+  }
+);
+assert.equal(previewRows.length, 3);
+assert.equal(previewRows[0].isDuplicate, true);
+assert.equal(previewRows[0].record.customFields.cc_q_tender, true);
+assert.equal(previewRows[1].errors.length, 0);
+assert.equal(previewRows[1].record.dateSubmitted, '2025-12-31');
+assert.equal(previewRows[1].record.customFields.cc_q_tender, false);
+assert.ok(previewRows[2].errors.length > 0);
+// Mark row 2 as non-skipped to verify failed count vs skipped count
+const previewWithFailed = previewRows.map((r, i) => (i === 2 ? { ...r, skip: false } : r));
+
+const batchSkip = resolveQuoteImportBatch(previewWithFailed, sampleQuotes, 'skip');
+assert.equal(batchSkip.summary.imported, 1);
+assert.equal(batchSkip.summary.skipped, 1);
+assert.equal(batchSkip.summary.failed, 1);
+
+const batchUpdate = resolveQuoteImportBatch(previewWithFailed, sampleQuotes, 'update');
+assert.equal(batchUpdate.summary.updated, 1);
+assert.equal(batchUpdate.summary.imported, 1);
+assert.equal(batchUpdate.recordsToSave.find((q) => q.id === 'q2')?.boqValue, 130000);
+
+const batchNew = resolveQuoteImportBatch(previewWithFailed, sampleQuotes, 'import_new');
+assert.equal(batchNew.summary.imported, 2);
+assert.equal(batchNew.summary.updated, 0);
+
+// 21. CSV escaping with commas, quotes, multiline text & custom checkbox columns
+assert.equal(csvEscapeCell('A, "B"\nC'), '"A, ""B""\nC"');
+const csvText = buildQuotesCsvString(
+  [{ ...baseQuote, remarks: 'Line 1\n"Line 2", ok', customFields: { cc_q_tender: true } }],
+  quoteCustomCols
+);
+assert.ok(csvText.includes('Site Visit Done'));
+assert.ok(csvText.includes('"Line 1\n""Line 2"", ok"'));
+assert.ok(csvText.includes(',Yes'));
+
+// 22. Backward-compatible JSON backup validation & 3-way mergeQuoteRecord
+const legacyBackup = validateBackupPayload({
+  materials: [],
+  labour: [],
+  analyses: [],
+  customColumns: [],
+  settings: {},
+});
+assert.equal(legacyBackup.valid, true);
+assert.deepEqual(legacyBackup.payload?.quotes, []);
+
+const withQuotesBackup = validateBackupPayload({
+  materials: [],
+  labour: [],
+  analyses: [],
+  quotes: [baseQuote],
+  customColumns: [],
+  settings: {},
+});
+assert.equal(withQuotesBackup.valid, true);
+assert.equal(withQuotesBackup.payload?.quotes?.length, 1);
+
+const mergedQ = mergeQuoteRecord(
+  baseQuote,
+  { ...baseQuote, boqValue: 150000, customFields: { cc_q_tender: true } },
+  { ...baseQuote, remarks: 'Teammate note', status: 'Won' }
+);
+assert.equal(mergedQ.boqValue, 150000);
+assert.equal(mergedQ.remarks, 'Teammate note');
+assert.equal(mergedQ.status, 'Won');
+assert.equal(mergedQ.customFields.cc_q_tender, true);
+// Totals recalculated strictly GST-exclusive: (150000 + 10000 + 5000) * 1.18 = 194700
+assert.equal(mergedQ.gstAmount, 29700);
+assert.equal(mergedQ.totalValue, 194700);
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, and backup tests passed.');

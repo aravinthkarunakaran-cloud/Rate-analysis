@@ -9,6 +9,8 @@ import {
   LabourRecord,
   MaterialRecord,
   NavRoute,
+  QuoteRecord,
+  QuoteStatus,
   RateAnalysisRecord,
 } from '../types';
 import {
@@ -42,6 +44,13 @@ import {
   nowIso,
   todayIsoDate,
 } from '../utils/formatters';
+import {
+  calculateQuoteTotals,
+  DEFAULT_QUOTE_GST_RATE,
+  generateNextQuoteId,
+  getQuoteRevisionHistory,
+  suggestNextBoqVersion,
+} from '../utils/quoteCalculations';
 
 export type SaveStatus = 'saved' | 'saving' | 'error';
 
@@ -229,9 +238,11 @@ interface AppContextValue {
   saveStatus: SaveStatus;
   lastSavedAt: string | null;
   route: NavRoute;
-  setRoute: (route: NavRoute, analysisId?: string) => void;
+  setRoute: (route: NavRoute, targetId?: string) => void;
   activeAnalysisId: string | null;
   setActiveAnalysisId: (id: string | null) => void;
+  activeQuoteId: string | null;
+  setActiveQuoteId: (id: string | null) => void;
 
   // Cloud Sync (Firebase Firestore + Auth)
   cloudUser: User | null;
@@ -253,6 +264,7 @@ interface AppContextValue {
   materials: MaterialRecord[];
   labour: LabourRecord[];
   analyses: RateAnalysisRecord[];
+  quotes: QuoteRecord[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
   toasts: ToastMessage[];
@@ -296,6 +308,19 @@ interface AppContextValue {
   deleteAnalysis: (id: string) => Promise<void>;
   deleteAnalysesBulk: (ids: string[]) => Promise<void>;
 
+  // Quote Tracking CRUD
+  saveQuote: (
+    record: QuoteRecord,
+    silent?: boolean,
+    baseSnapshot?: QuoteRecord | null
+  ) => Promise<QuoteRecord>;
+  duplicateQuoteAsRevision: (id: string) => Promise<QuoteRecord | null>;
+  bulkUpdateQuoteStatus: (ids: string[], status: QuoteStatus) => Promise<void>;
+  bulkArchiveQuotes: (ids: string[], archived: boolean) => Promise<void>;
+  deleteQuote: (id: string) => Promise<void>;
+  deleteQuotesBulk: (ids: string[]) => Promise<void>;
+  bulkImportQuotes: (records: QuoteRecord[]) => Promise<void>;
+
   // Custom Columns
   saveCustomColumn: (col: CustomColumnDefinition) => Promise<void>;
   deleteCustomColumn: (id: string, scope: CustomColumnScope) => Promise<void>;
@@ -317,6 +342,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 const VALID_ROUTES: NavRoute[] = [
   'dashboard',
+  'quotes',
   'builder',
   'register',
   'bom',
@@ -326,13 +352,13 @@ const VALID_ROUTES: NavRoute[] = [
   'settings',
 ];
 
-function parseHashRoute(): { route: NavRoute; analysisId: string | null } {
+function parseHashRoute(): { route: NavRoute; targetId: string | null } {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [seg, id] = raw.split('/');
   if (VALID_ROUTES.includes(seg as NavRoute)) {
-    return { route: seg as NavRoute, analysisId: id || null };
+    return { route: seg as NavRoute, targetId: id || null };
   }
-  return { route: 'dashboard', analysisId: null };
+  return { route: 'dashboard', targetId: null };
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -355,11 +381,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const initialHash = parseHashRoute();
   const [route, setRouteState] = useState<NavRoute>(initialHash.route);
-  const [activeAnalysisId, setActiveAnalysisId] = useState<string | null>(initialHash.analysisId);
+  const [activeAnalysisId, setActiveAnalysisId] = useState<string | null>(
+    initialHash.route === 'builder' ? initialHash.targetId : null
+  );
+  const [activeQuoteId, setActiveQuoteId] = useState<string | null>(
+    initialHash.route === 'quotes' ? initialHash.targetId : null
+  );
 
   const [materials, setMaterials] = useState<MaterialRecord[]>([]);
   const [labour, setLabour] = useState<LabourRecord[]>([]);
   const [analyses, setAnalyses] = useState<RateAnalysisRecord[]>([]);
+  const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
   const [customColumns, setCustomColumns] = useState<CustomColumnDefinition[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -368,8 +400,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   pendingBomRef.current = pendingBomItems;
 
   // Mirror of latest local state for safe cloud initialization uploads
-  const localRef = useRef({ materials, labour, analyses, customColumns, settings });
-  localRef.current = { materials, labour, analyses, customColumns, settings };
+  const localRef = useRef({ materials, labour, analyses, quotes, customColumns, settings });
+  localRef.current = { materials, labour, analyses, quotes, customColumns, settings };
 
   const syncMode: 'local' | 'cloud' = cloudUser ? 'cloud' : 'local';
   const activeWorkspaceId = workspaceMeta?.workspaceId ?? null;
@@ -389,11 +421,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const setRoute = useCallback((nextRoute: NavRoute, analysisId?: string) => {
+  const setRoute = useCallback((nextRoute: NavRoute, targetId?: string) => {
     setRouteState(nextRoute);
-    if (nextRoute === 'builder' && analysisId !== undefined) {
-      setActiveAnalysisId(analysisId);
-      window.location.hash = analysisId ? `#/${nextRoute}/${analysisId}` : `#/${nextRoute}`;
+    if (nextRoute === 'builder' && targetId !== undefined) {
+      setActiveAnalysisId(targetId);
+      window.location.hash = targetId ? `#/${nextRoute}/${targetId}` : `#/${nextRoute}`;
+    } else if (nextRoute === 'quotes' && targetId !== undefined) {
+      setActiveQuoteId(targetId || null);
+      window.location.hash = targetId ? `#/${nextRoute}/${targetId}` : `#/${nextRoute}`;
     } else {
       window.location.hash = `#/${nextRoute}`;
     }
@@ -403,7 +438,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const onHashChange = () => {
       const parsed = parseHashRoute();
       setRouteState(parsed.route);
-      if (parsed.analysisId) setActiveAnalysisId(parsed.analysisId);
+      if (parsed.route === 'builder' && parsed.targetId) setActiveAnalysisId(parsed.targetId);
+      if (parsed.route === 'quotes') setActiveQuoteId(parsed.targetId);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -451,6 +487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             materials: ATTACHED_MATERIALS,
             labour: ATTACHED_LABOUR,
             analyses: ATTACHED_ANALYSES,
+            quotes: [],
             customColumns: ATTACHED_CUSTOM_COLUMNS,
             settings: seededSettings,
           });
@@ -458,6 +495,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setMaterials(ATTACHED_MATERIALS);
           setLabour(ATTACHED_LABOUR);
           setAnalyses(ATTACHED_ANALYSES);
+          setQuotes([]);
           setCustomColumns(ATTACHED_CUSTOM_COLUMNS);
           setSettings(seededSettings);
           setActiveAnalysisId((prev) => prev || ATTACHED_ANALYSES[0]?.id || null);
@@ -540,6 +578,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setMaterials(finalMaterials);
           setLabour(loaded.labour);
           setAnalyses(finalAnalyses);
+          setQuotes(loaded.quotes || []);
           setCustomColumns(finalColumns);
           setSettings(finalSettings);
           setActiveAnalysisId((prev) =>
@@ -631,6 +670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let gotFirstMat = false;
         let gotFirstLab = false;
         let gotFirstRa = false;
+        let gotFirstQ = false;
 
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
@@ -836,6 +876,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
           },
+          onQuotes: (items) => {
+            if (cancelled) return;
+            const first = !gotFirstQ;
+            gotFirstQ = true;
+            if (items.length > 0 || isSharedJoin || !first || localRef.current.quotes.length === 0) {
+              localRef.current = { ...localRef.current, quotes: items };
+              setQuotes(items);
+              if (items.length > 0) {
+                void storageRepository.saveQuotesBulk(items).catch(() => {});
+              }
+            }
+          },
           onCustomColumns: (items) => {
             if (cancelled) return;
             localRef.current = { ...localRef.current, customColumns: items };
@@ -1012,6 +1064,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         materials: nextMats,
         labour: nextLabs,
         analyses: nextRas,
+        quotes: localRef.current.quotes,
         customColumns: nextCols,
         settings: nextSettings,
       });
@@ -1778,6 +1831,255 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeAnalysisId, cloudUser, markSaved, pushToast]
   );
 
+  // --- Quote Tracking CRUD ---
+  const saveQuote = useCallback(
+    async (
+      record: QuoteRecord,
+      silent = false,
+      baseSnapshot?: QuoteRecord | null
+    ): Promise<QuoteRecord> => {
+      setSaveStatus('saving');
+      const timestamp = nowIso();
+      const totals = calculateQuoteTotals({
+        boqValue: record.boqValue,
+        designFee: record.designFee,
+        pmcFee: record.pmcFee,
+        gstRate: record.gstRate ?? settings.defaultQuoteGstRate ?? DEFAULT_QUOTE_GST_RATE,
+      });
+      const updated: QuoteRecord = {
+        ...record,
+        boqValue: totals.boqValue,
+        designFee: totals.designFee,
+        pmcFee: totals.pmcFee,
+        gstRate: totals.gstRate,
+        gstAmount: totals.gstAmount,
+        totalValue: totals.totalValue,
+        revisionGroupId: record.revisionGroupId || record.id,
+        createdAt: record.createdAt || timestamp,
+        updatedAt: timestamp,
+      };
+      try {
+        await storageRepository.saveQuote(updated);
+        setQuotes((prev) => {
+          const exists = prev.some((q) => q.id === updated.id);
+          if (!exists) return [updated, ...prev];
+          return prev
+            .map((q) => (q.id === updated.id ? updated : q))
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        });
+      } catch (err) {
+        setSaveStatus('error');
+        const msg = err instanceof Error ? err.message : 'Unable to save quote locally.';
+        pushToast(`Failed to save quote: ${msg}`, 'error');
+        throw err;
+      }
+
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        try {
+          const merged = await firestoreRepository.saveQuoteMerged(
+            wsId,
+            cloudUser.uid,
+            baseSnapshot ?? null,
+            updated
+          );
+          await storageRepository.saveQuote(merged);
+          setQuotes((prev) => {
+            const exists = prev.some((q) => q.id === merged.id);
+            if (!exists) return [merged, ...prev];
+            return prev
+              .map((q) => (q.id === merged.id ? merged : q))
+              .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+          });
+          markSaved();
+          if (!silent) pushToast(`Saved quote ${merged.quoteId} (${merged.boqVersion})`);
+          return merged;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setSaveStatus('saved');
+          setLastSavedAt(nowIso());
+          if (!silent) {
+            pushToast(`Saved quote locally; cloud sync notice: ${msg}`, 'warning');
+          }
+          return updated;
+        }
+      } else {
+        markSaved();
+        if (!silent) pushToast(`Saved quote ${updated.quoteId} (${updated.boqVersion})`);
+        return updated;
+      }
+    },
+    [cloudUser, settings.defaultQuoteGstRate, markSaved, pushToast]
+  );
+
+  const duplicateQuoteAsRevision = useCallback(
+    async (id: string): Promise<QuoteRecord | null> => {
+      const target = quotes.find((q) => q.id === id);
+      if (!target) return null;
+      const groupId = target.revisionGroupId || target.id;
+      const groupVersions = getQuoteRevisionHistory(quotes, target).map((q) => q.boqVersion);
+      const nextVersion = suggestNextBoqVersion(groupVersions);
+      const nextQuoteId = generateNextQuoteId(quotes.map((q) => q.quoteId));
+      const timestamp = nowIso();
+      const revision: QuoteRecord = {
+        ...JSON.parse(JSON.stringify(target)),
+        id: generateUid('qt'),
+        quoteId: nextQuoteId,
+        boqVersion: nextVersion,
+        revisionGroupId: groupId,
+        parentQuoteId: target.id,
+        dateSubmitted: todayIsoDate(),
+        status: 'BOQ Pending',
+        archived: false,
+        remarks: target.remarks
+          ? `Revised from ${target.quoteId} (${target.boqVersion}).\n${target.remarks}`
+          : `Revised from ${target.quoteId} (${target.boqVersion}).`,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+      const saved = await saveQuote(revision, true);
+      pushToast(`Created revision ${saved.quoteId} (${saved.boqVersion}) linked to ${target.quoteId}`);
+      return saved;
+    },
+    [quotes, saveQuote, pushToast]
+  );
+
+  const bulkUpdateQuoteStatus = useCallback(
+    async (ids: string[], status: QuoteStatus) => {
+      const idSet = new Set(ids);
+      const timestamp = nowIso();
+      const changed = quotes
+        .filter((q) => idSet.has(q.id) && q.status !== status)
+        .map((q) => ({ ...q, status, updatedAt: timestamp }));
+      if (changed.length === 0) return;
+      setSaveStatus('saving');
+      try {
+        await storageRepository.saveQuotesBulk(changed);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, changed).catch(() => {});
+        }
+        const map = new Map(changed.map((q) => [q.id, q]));
+        setQuotes((prev) =>
+          prev
+            .map((q) => map.get(q.id) || q)
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+        );
+        markSaved();
+        pushToast(`Updated status to "${status}" for ${changed.length} quote(s).`);
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to update quote statuses.', 'error');
+        throw err;
+      }
+    },
+    [quotes, cloudUser, markSaved, pushToast]
+  );
+
+  const bulkArchiveQuotes = useCallback(
+    async (ids: string[], archived: boolean) => {
+      const idSet = new Set(ids);
+      const timestamp = nowIso();
+      const changed = quotes
+        .filter((q) => idSet.has(q.id) && q.archived !== archived)
+        .map((q) => ({ ...q, archived, updatedAt: timestamp }));
+      if (changed.length === 0) return;
+      setSaveStatus('saving');
+      try {
+        await storageRepository.saveQuotesBulk(changed);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, changed).catch(() => {});
+        }
+        const map = new Map(changed.map((q) => [q.id, q]));
+        setQuotes((prev) =>
+          prev
+            .map((q) => map.get(q.id) || q)
+            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+        );
+        markSaved();
+        pushToast(
+          archived
+            ? `Archived ${changed.length} quote(s). Enable "Show Archived" to restore anytime.`
+            : `Restored ${changed.length} quote(s) from archive.`
+        );
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to update archive state.', 'error');
+        throw err;
+      }
+    },
+    [quotes, cloudUser, markSaved, pushToast]
+  );
+
+  const deleteQuote = useCallback(
+    async (id: string) => {
+      setSaveStatus('saving');
+      await storageRepository.deleteQuote(id);
+      const wsId = activeWsIdRef.current;
+      if (cloudUser && wsId) {
+        await firestoreRepository.deleteQuote(wsId, id).catch(() => {});
+      }
+      setQuotes((prev) => prev.filter((q) => q.id !== id));
+      setActiveQuoteId((prev) => (prev === id ? null : prev));
+      markSaved();
+      pushToast('Quote deleted permanently.');
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deleteQuotesBulk = useCallback(
+    async (ids: string[]) => {
+      const uniqueIds = Array.from(new Set(ids));
+      if (uniqueIds.length === 0) return;
+      const removeSet = new Set(uniqueIds);
+      setSaveStatus('saving');
+      try {
+        await storageRepository.deleteQuotesBulk(uniqueIds);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deleteQuotesBulk(wsId, uniqueIds).catch(() => {});
+        }
+        setQuotes((prev) => prev.filter((q) => !removeSet.has(q.id)));
+        setActiveQuoteId((prev) => (prev && removeSet.has(prev) ? null : prev));
+        markSaved();
+        pushToast(`Deleted ${uniqueIds.length} quote(s) permanently.`);
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to delete quotes.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const bulkImportQuotes = useCallback(
+    async (records: QuoteRecord[]) => {
+      if (records.length === 0) return;
+      setSaveStatus('saving');
+      try {
+        await storageRepository.saveQuotesBulk(records);
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, records).catch(() => {});
+        }
+        setQuotes((prev) => {
+          const map = new Map(prev.map((q) => [q.id, q]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) =>
+            (b.updatedAt || '').localeCompare(a.updatedAt || '')
+          );
+        });
+        markSaved();
+      } catch (err) {
+        setSaveStatus('error');
+        pushToast('Failed to import quote records.', 'error');
+        throw err;
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
   // --- Custom Columns ---
   const saveCustomColumn = useCallback(
     async (col: CustomColumnDefinition) => {
@@ -1860,11 +2162,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
         setAnalyses(nextAnalyses);
+      } else if (scope === 'quote') {
+        const changed: QuoteRecord[] = [];
+        const nextQuotes = quotes.map((q) => {
+          if (!(id in (q.customFields || {}))) return q;
+          const cf = { ...q.customFields };
+          delete cf[id];
+          const updated = { ...q, customFields: cf };
+          changed.push(updated);
+          return updated;
+        });
+        await storageRepository.saveQuotesBulk(nextQuotes);
+        if (cloudUser && wsId && changed.length > 0) {
+          await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, changed).catch(() => {});
+        }
+        setQuotes(nextQuotes);
       }
       markSaved();
       pushToast('Custom column and associated values removed.');
     },
-    [materials, labour, analyses, cloudUser, markSaved, pushToast]
+    [materials, labour, analyses, quotes, cloudUser, markSaved, pushToast]
   );
 
   // --- Settings & Backup ---
@@ -1901,22 +2218,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       materials,
       labour,
       analyses,
+      quotes,
       customColumns,
       settings,
     }),
-    [materials, labour, analyses, customColumns, settings]
+    [materials, labour, analyses, quotes, customColumns, settings]
   );
 
   const restoreBackupPayload = useCallback(
     async (payload: BackupPayload, mode: 'replace' | 'merge') => {
       setSaveStatus('saving');
       const wsId = activeWsIdRef.current;
+      const incomingQuotes = Array.isArray(payload.quotes) ? payload.quotes : [];
       if (mode === 'replace') {
         const mergedSettings = { ...DEFAULT_SETTINGS, ...payload.settings, hasSeededSampleData: true };
         await storageRepository.replaceAll({
           materials: payload.materials,
           labour: payload.labour,
           analyses: payload.analyses,
+          quotes: incomingQuotes,
           customColumns: payload.customColumns,
           settings: mergedSettings,
         });
@@ -1925,6 +2245,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             materials: payload.materials,
             labour: payload.labour,
             analyses: payload.analyses,
+            quotes: incomingQuotes,
             customColumns: payload.customColumns,
             settings: mergedSettings,
           });
@@ -1932,9 +2253,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMaterials(payload.materials);
         setLabour(payload.labour);
         setAnalyses(payload.analyses);
+        setQuotes(incomingQuotes);
         setCustomColumns(payload.customColumns);
         setSettings(mergedSettings);
         setActiveAnalysisId(payload.analyses[0]?.id || null);
+        setActiveQuoteId(null);
         pushToast('Backup restored (replaced workspace data).');
       } else {
         const matMap = new Map(materials.map((m) => [m.id, m]));
@@ -1943,6 +2266,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payload.labour.forEach((l) => { if (!labMap.has(l.id)) labMap.set(l.id, l); });
         const raMap = new Map(analyses.map((a) => [a.id, a]));
         payload.analyses.forEach((a) => { if (!raMap.has(a.id)) raMap.set(a.id, a); });
+        const qtMap = new Map(quotes.map((q) => [q.id, q]));
+        incomingQuotes.forEach((q) => { if (!qtMap.has(q.id)) qtMap.set(q.id, q); });
         const ccMap = new Map(customColumns.map((c) => [c.id, c]));
         payload.customColumns.forEach((c) => { if (!ccMap.has(c.id)) ccMap.set(c.id, c); });
 
@@ -1950,6 +2275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           materials: Array.from(matMap.values()),
           labour: Array.from(labMap.values()),
           analyses: Array.from(raMap.values()),
+          quotes: Array.from(qtMap.values()),
           customColumns: Array.from(ccMap.values()),
           settings: { ...settings, hasSeededSampleData: true },
         };
@@ -1960,12 +2286,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMaterials(merged.materials);
         setLabour(merged.labour);
         setAnalyses(merged.analyses);
+        setQuotes(merged.quotes);
         setCustomColumns(merged.customColumns);
         pushToast('Backup merged cleanly without overwriting existing records.');
       }
       markSaved();
     },
-    [materials, labour, analyses, customColumns, settings, cloudUser, markSaved, pushToast]
+    [materials, labour, analyses, quotes, customColumns, settings, cloudUser, markSaved, pushToast]
   );
 
   const loadSampleDataset = useCallback(async () => {
@@ -1980,6 +2307,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...materials.map((m) => firestoreRepository.deleteMaterial(wsId, m.id)),
         ...labour.map((l) => firestoreRepository.deleteLabour(wsId, l.id)),
         ...analyses.map((a) => firestoreRepository.deleteAnalysis(wsId, a.id)),
+        ...quotes.map((q) => firestoreRepository.deleteQuote(wsId, q.id)),
         ...customColumns.map((c) => firestoreRepository.deleteCustomColumn(wsId, c.id)),
       ]);
     }
@@ -1989,12 +2317,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMaterials([]);
     setLabour([]);
     setAnalyses([]);
+    setQuotes([]);
     setCustomColumns([]);
     setSettings(nextSettings);
     setActiveAnalysisId(null);
+    setActiveQuoteId(null);
     markSaved();
     pushToast('Workspace cleared. All records removed.', 'info');
-  }, [cloudUser, materials, labour, analyses, customColumns, settings, markSaved, pushToast]);
+  }, [cloudUser, materials, labour, analyses, quotes, customColumns, settings, markSaved, pushToast]);
 
   const sendItemsToBom = useCallback(
     (items: BomLineItem[]) => {
@@ -2026,6 +2356,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setRoute,
         activeAnalysisId,
         setActiveAnalysisId,
+        activeQuoteId,
+        setActiveQuoteId,
         cloudUser,
         authReady,
         isSigningIn,
@@ -2044,6 +2376,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         materials,
         labour,
         analyses,
+        quotes,
         customColumns,
         settings,
         toasts,
@@ -2066,6 +2399,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         duplicateAnalysis,
         deleteAnalysis,
         deleteAnalysesBulk,
+        saveQuote,
+        duplicateQuoteAsRevision,
+        bulkUpdateQuoteStatus,
+        bulkArchiveQuotes,
+        deleteQuote,
+        deleteQuotesBulk,
+        bulkImportQuotes,
         saveCustomColumn,
         deleteCustomColumn,
         updateSettings,

@@ -23,6 +23,8 @@ import {
   CustomColumnDefinition,
   LabourRecord,
   MaterialRecord,
+  QuoteCustomFieldValue,
+  QuoteRecord,
   RateAnalysisRecord,
 } from '../types';
 import { DEFAULT_SETTINGS } from './database';
@@ -30,6 +32,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase/client';
 import {
   mergeLabourRecord,
   mergeMaterialRecord,
+  mergeQuoteRecord,
   mergeRateAnalysis,
   mergeSettings,
 } from '../utils/mergeSync';
@@ -61,6 +64,17 @@ function sanitizeMap(obj: unknown): Record<string, string | number> {
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
     if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
     else if (typeof v === 'string') out[k] = v.slice(0, 200);
+  }
+  return out;
+}
+
+function sanitizeQuoteCustomMap(obj: unknown): Record<string, QuoteCustomFieldValue> {
+  const out: Record<string, QuoteCustomFieldValue> = {};
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'string') out[k] = v.slice(0, 400);
   }
   return out;
 }
@@ -170,6 +184,7 @@ function buildWorkspacePayload(
       .slice(0, 5)
       .map((s) => clip(s, 60)),
     defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
+    defaultQuoteGstRate: nonNeg(settings.defaultQuoteGstRate ?? 18, 100),
     lastBackupAt: clip(settings.lastBackupAt || '', 64),
     hasImportedWorkingSheet: true,
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
@@ -191,6 +206,7 @@ function buildMutableSettingsPayload(settings: AppSettings) {
       .slice(0, 5)
       .map((s) => clip(s, 60)),
     defaultMarkups: stripUndefinedDeep((settings.defaultMarkups || []).slice(0, 30)),
+    defaultQuoteGstRate: nonNeg(settings.defaultQuoteGstRate ?? 18, 100),
     lastBackupAt: clip(settings.lastBackupAt || '', 64),
     hasImportedWorkingSheet: true,
     updatedAt: serverTimestamp(),
@@ -259,6 +275,38 @@ function mapAnalysisDoc(id: string, d: Record<string, unknown>): RateAnalysisRec
   };
 }
 
+function mapQuoteDoc(id: string, d: Record<string, unknown>): QuoteRecord {
+  const validStatus = ['Won', 'BOQ Pending', 'Under Negotiation', 'Dropped'];
+  const validBoqType = ['Pakka', 'Google Sheet', 'Client Provided BOQ'];
+  return {
+    id,
+    quoteId: String(d.quoteId ?? ''),
+    firmName: String(d.firmName ?? ''),
+    projectName: String(d.projectName ?? ''),
+    boqVersion: String(d.boqVersion ?? 'V1'),
+    revisionGroupId: String(d.revisionGroupId ?? id),
+    parentQuoteId: typeof d.parentQuoteId === 'string' && d.parentQuoteId ? d.parentQuoteId : undefined,
+    dateSubmitted: String(d.dateSubmitted ?? ''),
+    dateDrawingReceived: String(d.dateDrawingReceived ?? ''),
+    status: validStatus.includes(String(d.status)) ? (d.status as QuoteRecord['status']) : 'BOQ Pending',
+    boqType: validBoqType.includes(String(d.boqType)) ? (d.boqType as QuoteRecord['boqType']) : 'Pakka',
+    boqValue: Number(d.boqValue) || 0,
+    designFee: Number(d.designFee) || 0,
+    pmcFee: Number(d.pmcFee) || 0,
+    gstRate: Number(d.gstRate) || 0,
+    gstAmount: Number(d.gstAmount) || 0,
+    totalValue: Number(d.totalValue) || 0,
+    remarks: String(d.remarks ?? ''),
+    archived: Boolean(d.archived),
+    linkedAnalysisIds: Array.isArray(d.linkedAnalysisIds)
+      ? d.linkedAnalysisIds.map((x) => String(x))
+      : [],
+    customFields: sanitizeQuoteCustomMap(d.customFields),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
 function mapSettingsPartial(d: Record<string, unknown>): Partial<AppSettings> {
   return {
     companyName: (d.companyName as string) ?? DEFAULT_SETTINGS.companyName,
@@ -277,6 +325,10 @@ function mapSettingsPartial(d: Record<string, unknown>): Partial<AppSettings> {
     defaultMarkups: Array.isArray(d.defaultMarkups)
       ? (d.defaultMarkups as AppSettings['defaultMarkups'])
       : DEFAULT_SETTINGS.defaultMarkups,
+    defaultQuoteGstRate:
+      typeof d.defaultQuoteGstRate === 'number' && Number.isFinite(d.defaultQuoteGstRate)
+        ? d.defaultQuoteGstRate
+        : 18,
     lastBackupAt: (d.lastBackupAt as string) || undefined,
   };
 }
@@ -371,6 +423,44 @@ function buildAnalysisPayload(
   };
 }
 
+function buildQuotePayload(
+  ownerId: string,
+  q: QuoteRecord,
+  isCreate: boolean,
+  existingCreatedAt?: Timestamp
+) {
+  const id = safeId(q.id);
+  const validStatus = ['Won', 'BOQ Pending', 'Under Negotiation', 'Dropped'];
+  const validBoqType = ['Pakka', 'Google Sheet', 'Client Provided BOQ'];
+  const base: Record<string, unknown> = {
+    ownerId,
+    id,
+    quoteId: clip(q.quoteId || id, 64),
+    firmName: clip(q.firmName, 200),
+    projectName: clip(q.projectName, 240),
+    boqVersion: clip(q.boqVersion || 'V1', 32),
+    revisionGroupId: safeId(q.revisionGroupId || id),
+    parentQuoteId: q.parentQuoteId ? safeId(q.parentQuoteId) : '',
+    dateSubmitted: clip(q.dateSubmitted, 32),
+    dateDrawingReceived: clip(q.dateDrawingReceived, 32),
+    status: validStatus.includes(q.status) ? q.status : 'BOQ Pending',
+    boqType: validBoqType.includes(q.boqType) ? q.boqType : 'Pakka',
+    boqValue: nonNeg(q.boqValue),
+    designFee: nonNeg(q.designFee),
+    pmcFee: nonNeg(q.pmcFee),
+    gstRate: nonNeg(q.gstRate, 100),
+    gstAmount: nonNeg(q.gstAmount),
+    totalValue: nonNeg(q.totalValue),
+    remarks: clip(q.remarks, 2000),
+    archived: Boolean(q.archived),
+    linkedAnalysisIds: Array.from(new Set((q.linkedAnalysisIds || []).map((x) => safeId(x)))).slice(0, 100),
+    customFields: sanitizeQuoteCustomMap(q.customFields),
+    createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
+    updatedAt: serverTimestamp(),
+  };
+  return base;
+}
+
 function buildCustomColumnPayload(
   ownerId: string,
   col: CustomColumnDefinition,
@@ -381,9 +471,11 @@ function buildCustomColumnPayload(
   const base: Record<string, unknown> = {
     ownerId,
     id,
-    scope: ['material', 'labour', 'analysis'].includes(col.scope) ? col.scope : 'material',
+    scope: ['material', 'labour', 'analysis', 'quote'].includes(col.scope) ? col.scope : 'material',
     name: clip(col.name || 'Custom Field', 80),
-    dataType: ['text', 'number', 'currency', 'percentage', 'date', 'dropdown'].includes(col.dataType)
+    dataType: ['text', 'number', 'currency', 'percentage', 'date', 'dropdown', 'checkbox'].includes(
+      col.dataType
+    )
       ? col.dataType
       : 'text',
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
@@ -404,6 +496,7 @@ export interface CloudListenersCallbacks {
   onMaterials: (items: MaterialRecord[]) => void;
   onLabour: (items: LabourRecord[]) => void;
   onAnalyses: (items: RateAnalysisRecord[]) => void;
+  onQuotes?: (items: QuoteRecord[]) => void;
   onCustomColumns: (items: CustomColumnDefinition[]) => void;
   onError: (msg: string) => void;
 }
@@ -644,6 +737,33 @@ export const firestoreRepository = {
         }
       )
     );
+
+    // Quotes
+    if (cb.onQuotes) {
+      const qPath = `${wsPath}/quotes`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, qPath), limit(1000)),
+          (snap) => {
+            const items: QuoteRecord[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data({ serverTimestamps: 'estimate' });
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(`${qPath}/${docSnap.id}`, {
+                  createdAt: d.createdAt,
+                  ownerId: d.ownerId,
+                });
+              }
+              return mapQuoteDoc(docSnap.id, d);
+            });
+            items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            cb.onQuotes?.(items);
+          },
+          (error) => {
+            console.warn('Quotes listener notice:', error.message);
+          }
+        )
+      );
+    }
 
     return unsubs;
   },
@@ -981,6 +1101,113 @@ export const firestoreRepository = {
     }
   },
 
+  async saveQuoteMerged(
+    workspaceId: string,
+    actorUid: string,
+    base: QuoteRecord | null | undefined,
+    quote: QuoteRecord
+  ): Promise<QuoteRecord> {
+    const id = safeId(quote.id);
+    const path = `workspaces/${workspaceId}/quotes/${id}`;
+    try {
+      const ref = doc(db, path);
+      try {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            const payload = buildQuotePayload(actorUid, quote, true);
+            tx.set(ref, payload);
+            return { ...quote, id };
+          }
+          const d = snap.data({ serverTimestamps: 'estimate' });
+          const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
+          const createdAt = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
+          if (createdAt) docMetaCache.set(path, { createdAt, ownerId });
+          const remote = mapQuoteDoc(id, d);
+          const merged = mergeQuoteRecord(base, quote, remote);
+          const payload = buildQuotePayload(ownerId, merged, false, createdAt);
+          const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+          void _o; void _i; void _c;
+          tx.update(ref, mutable);
+          return merged;
+        });
+      } catch (txErr) {
+        if (isUnavailableError(txErr)) {
+          const cached = docMetaCache.get(path);
+          const payload = buildQuotePayload(cached?.ownerId || actorUid, quote, !cached, cached?.createdAt);
+          if (!cached) {
+            await setDoc(ref, payload);
+          } else {
+            const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+            void _o; void _i; void _c;
+            await updateDoc(ref, mutable);
+          }
+          return { ...quote, id };
+        }
+        throw txErr;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  },
+
+  async saveQuotesBulk(workspaceId: string, actorUid: string, quotes: QuoteRecord[]): Promise<void> {
+    if (quotes.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      const metas = await Promise.all(
+        quotes.map((q) => resolveDocMeta(`${wsPath}/quotes/${safeId(q.id)}`, actorUid))
+      );
+      for (let i = 0; i < quotes.length; i += 400) {
+        const batch = writeBatch(db);
+        const chunk = quotes.slice(i, i + 400);
+        chunk.forEach((q, offset) => {
+          const meta = metas[i + offset];
+          const sid = safeId(q.id);
+          batch.set(
+            doc(db, wsPath, 'quotes', sid),
+            buildQuotePayload(meta.ownerId, q, meta.isCreate, meta.createdAt)
+          );
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${wsPath}/quotes`);
+    }
+  },
+
+  async deleteQuote(workspaceId: string, id: string): Promise<void> {
+    const sid = safeId(id);
+    const path = `workspaces/${workspaceId}/quotes/${sid}`;
+    try {
+      await deleteDoc(doc(db, path));
+      docMetaCache.delete(path);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  },
+
+  async deleteQuotesBulk(workspaceId: string, ids: string[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(ids.map((id) => safeId(id))));
+    if (uniqueIds.length === 0) return;
+    const wsPath = `workspaces/${workspaceId}`;
+    try {
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((sid) => {
+          batch.delete(doc(db, wsPath, 'quotes', sid));
+        });
+        await batch.commit();
+        chunk.forEach((sid) => {
+          docMetaCache.delete(`${wsPath}/quotes/${sid}`);
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${wsPath}/quotes`);
+    }
+  },
+
   async saveCustomColumn(
     workspaceId: string,
     actorUid: string,
@@ -1022,6 +1249,7 @@ export const firestoreRepository = {
       materials: MaterialRecord[];
       labour: LabourRecord[];
       analyses: RateAnalysisRecord[];
+      quotes?: QuoteRecord[];
       customColumns: CustomColumnDefinition[];
       settings: AppSettings;
     }
@@ -1055,7 +1283,8 @@ export const firestoreRepository = {
           ? Promise.resolve({ isCreate: true, ownerId: actorUid })
           : resolveDocMeta(path, actorUid);
 
-      const [matMeta, labMeta, raMeta, ccMeta] = await Promise.all([
+      const quotesList = payload.quotes || [];
+      const [matMeta, labMeta, raMeta, qMeta, ccMeta] = await Promise.all([
         Promise.all(
           payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
         ),
@@ -1064,6 +1293,9 @@ export const firestoreRepository = {
         ),
         Promise.all(
           payload.analyses.map((a) => resolveChildMeta(`${wsPath}/analyses/${safeId(a.id)}`))
+        ),
+        Promise.all(
+          quotesList.map((q) => resolveChildMeta(`${wsPath}/quotes/${safeId(q.id)}`))
         ),
         Promise.all(
           payload.customColumns.map((c) =>
@@ -1098,6 +1330,15 @@ export const firestoreRepository = {
           b.set(
             doc(db, wsPath, 'analyses', safeId(a.id)),
             buildAnalysisPayload(meta.ownerId, a, meta.isCreate, meta.createdAt)
+          )
+        );
+      });
+      quotesList.forEach((q, idx) => {
+        const meta = qMeta[idx];
+        ops.push((b) =>
+          b.set(
+            doc(db, wsPath, 'quotes', safeId(q.id)),
+            buildQuotePayload(meta.ownerId, q, meta.isCreate, meta.createdAt)
           )
         );
       });

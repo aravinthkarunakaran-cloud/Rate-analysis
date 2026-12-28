@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Briefcase,
   Calculator,
   ClipboardList,
   Cloud,
@@ -20,6 +21,7 @@ import {
 import { NavRoute } from './types';
 import { useApp } from './context/AppContext';
 import { DashboardView } from './components/views/DashboardView';
+import { QuoteTrackingView } from './components/views/QuoteTrackingView';
 import { RateAnalysisBuilderView } from './components/views/RateAnalysisBuilderView';
 import { MasterRegisterView } from './components/views/MasterRegisterView';
 import { BomGeneratorView } from './components/views/BomGeneratorView';
@@ -32,6 +34,7 @@ import { GoogleSignInButton } from './components/ui/GoogleSignInButton';
 
 const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ElementType }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'quotes', label: 'Quote Tracking', icon: Briefcase },
   { id: 'builder', label: 'Rate Analysis Builder', icon: Calculator },
   { id: 'register', label: 'Master Register', icon: ClipboardList },
   { id: 'bom', label: 'BOM Generator', icon: Layers },
@@ -51,6 +54,7 @@ export default function App() {
     analyses,
     materials,
     labour,
+    quotes,
     cloudUser,
     isSigningIn,
     workspaceMeta,
@@ -82,6 +86,7 @@ export default function App() {
   };
 
   const countFor = (id: NavRoute) => {
+    if (id === 'quotes') return quotes.filter((q) => !q.archived).length;
     if (id === 'register') return analyses.length;
     if (id === 'materials') return materials.length;
     if (id === 'labour') return labour.length;
@@ -92,6 +97,8 @@ export default function App() {
     switch (route) {
       case 'dashboard':
         return <DashboardView />;
+      case 'quotes':
+        return <QuoteTrackingView />;
       case 'builder':
         return <RateAnalysisBuilderView />;
       case 'register':

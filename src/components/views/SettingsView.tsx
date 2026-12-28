@@ -34,6 +34,7 @@ export const SettingsView: React.FC = () => {
     materials,
     labour,
     analyses,
+    quotes,
     customColumns,
     cloudUser,
     isSigningIn,
@@ -76,7 +77,7 @@ export const SettingsView: React.FC = () => {
 
   useEffect(() => {
     storageRepository.estimateStorageUsage().then(setStorageEst);
-  }, [materials.length, labour.length, analyses.length]);
+  }, [materials.length, labour.length, analyses.length, quotes.length]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -396,7 +397,7 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">Currency</label>
             <select
@@ -433,6 +434,26 @@ export const SettingsView: React.FC = () => {
               <option value={3}>3 decimals (e.g. 125.500)</option>
               <option value={4}>4 decimals (e.g. 125.5000)</option>
             </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Default Quote GST (%)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={0.5}
+              value={form.defaultQuoteGstRate ?? 18}
+              onChange={(e) => {
+                const val = parseFloat(e.target.value);
+                setForm((p) => ({
+                  ...p,
+                  defaultQuoteGstRate: Number.isFinite(val) ? Math.min(100, Math.max(0, val)) : 0,
+                }));
+              }}
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs tabular-nums focus:border-teal-700 focus:outline-none"
+            />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">Company Logo (PDF)</label>
@@ -489,7 +510,7 @@ export const SettingsView: React.FC = () => {
           </div>
           <div className="text-xs text-slate-500 font-mono tabular-nums">
             {materials.length} mat · {labour.length} lab · {analyses.length} analyses ·{' '}
-            {customColumns.length} custom cols
+            {quotes.length} quotes · {customColumns.length} custom cols
             {storageEst ? ` · ${formatBytes(storageEst.usageBytes)} used` : ''}
           </div>
         </div>
@@ -600,7 +621,7 @@ export const SettingsView: React.FC = () => {
         title="Restore JSON Backup"
         subtitle={
           pendingRestore
-            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses`
+            ? `Exported ${formatDateTimeShort(pendingRestore.exportedAt)} · ${pendingRestore.materials.length} materials, ${pendingRestore.labour.length} labour, ${pendingRestore.analyses.length} analyses, ${pendingRestore.quotes?.length ?? 0} quotes`
             : ''
         }
         maxWidth="max-w-lg"
@@ -683,7 +704,7 @@ export const SettingsView: React.FC = () => {
           setConfirmClear(false);
         }}
         title="Clear All Local Workspace Data?"
-        message="This permanently removes all materials, labour rates, rate analyses, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
+        message="This permanently removes all materials, labour rates, rate analyses, quotes, and custom columns stored in this browser's IndexedDB. This action cannot be undone unless you have a JSON backup."
         confirmLabel="Clear Everything"
       />
     </div>

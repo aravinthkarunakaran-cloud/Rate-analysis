@@ -8,9 +8,10 @@ export type CustomColumnDataType =
   | 'currency'
   | 'percentage'
   | 'date'
-  | 'dropdown';
+  | 'dropdown'
+  | 'checkbox';
 
-export type CustomColumnScope = 'material' | 'labour' | 'analysis';
+export type CustomColumnScope = 'material' | 'labour' | 'analysis' | 'quote';
 
 export type CustomColumnCalcRule =
   | 'informational'
@@ -26,7 +27,7 @@ export interface CustomColumnDefinition {
   dataType: CustomColumnDataType;
   dropdownOptions?: string[];
   calcRule?: CustomColumnCalcRule; // Primarily for analysis scope
-  defaultValue?: string | number;
+  defaultValue?: string | number | boolean;
   required?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -163,6 +164,7 @@ export interface AppSettings {
   defaultMarkups: MarkupRule[];
   includeSignatureBlock: boolean;
   signatureLabels: [string, string, string];
+  defaultQuoteGstRate?: number;
   lastBackupAt?: string;
   hasSeededSampleData?: boolean;
 }
@@ -202,6 +204,38 @@ export interface CalculationResult {
   hasNegativeWarning: boolean;
 }
 
+export type QuoteStatus = 'Won' | 'BOQ Pending' | 'Under Negotiation' | 'Dropped';
+
+export type QuoteBoqType = 'Pakka' | 'Google Sheet' | 'Client Provided BOQ';
+
+export type QuoteCustomFieldValue = string | number | boolean;
+
+export interface QuoteRecord {
+  id: string;
+  quoteId: string; // e.g., QT-0001 (user-visible unique identifier)
+  firmName: string;
+  projectName: string;
+  boqVersion: string; // e.g., V1, V2, V3
+  revisionGroupId: string; // Shared across revisions of the same quote; defaults to root quote's id
+  parentQuoteId?: string; // Original/previous quote Record id when duplicated as revision
+  dateSubmitted: string; // YYYY-MM-DD
+  dateDrawingReceived: string; // YYYY-MM-DD
+  status: QuoteStatus;
+  boqType: QuoteBoqType;
+  boqValue: number; // INR, GST-exclusive
+  designFee: number; // INR, GST-exclusive
+  pmcFee: number; // INR, GST-exclusive
+  gstRate: number; // Percentage, e.g. 18
+  gstAmount: number; // Calculated: baseQuoteValue * gstRate / 100
+  totalValue: number; // Calculated: baseQuoteValue + gstAmount
+  remarks: string;
+  archived: boolean;
+  linkedAnalysisIds: string[]; // References to RateAnalysisRecord.id
+  customFields: Record<string, QuoteCustomFieldValue>;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BackupPayload {
   appName: 'FitOutRate';
   schemaVersion: number;
@@ -209,12 +243,14 @@ export interface BackupPayload {
   materials: MaterialRecord[];
   labour: LabourRecord[];
   analyses: RateAnalysisRecord[];
+  quotes?: QuoteRecord[];
   customColumns: CustomColumnDefinition[];
   settings: AppSettings;
 }
 
 export type NavRoute =
   | 'dashboard'
+  | 'quotes'
   | 'builder'
   | 'register'
   | 'bom'
