@@ -48,11 +48,15 @@ export const SettingsView: React.FC = () => {
     workspaceMeta,
     activeWorkspaceId,
     isWorkspaceOwner,
+    currentRole,
+    canEdit,
     signInWithGoogle,
     signOutCloud,
     uploadLocalToCloud,
     inviteTeammate,
     removeInvitedEmail,
+    setInvitedRole,
+    setMemberRole,
     importAttachedWorkingSheet,
     updateSettings,
     buildBackupPayload,
@@ -64,6 +68,7 @@ export const SettingsView: React.FC = () => {
 
   const [form, setForm] = useState(settings);
   const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<'editor' | 'viewer'>('editor');
   const [isInviting, setIsInviting] = useState(false);
   const [storageEst, setStorageEst] = useState<{ usageBytes: number; quotaBytes: number } | null>(
     null
@@ -108,7 +113,7 @@ export const SettingsView: React.FC = () => {
     if (!cleaned) return;
     setIsInviting(true);
     try {
-      await inviteTeammate(cleaned);
+      await inviteTeammate(cleaned, inviteRole);
       setInviteEmail('');
     } finally {
       setIsInviting(false);
@@ -234,7 +239,11 @@ export const SettingsView: React.FC = () => {
                   Your Role
                 </div>
                 <div className="mt-1 font-semibold text-slate-900">
-                  {isWorkspaceOwner ? 'Owner' : 'Shared Member'}
+                  {currentRole === 'owner'
+                    ? 'Owner (Full Access)'
+                    : currentRole === 'viewer'
+                      ? 'Viewer (Read-Only)'
+                      : 'Editor (Can Edit)'}
                 </div>
               </div>
               <div>
@@ -267,6 +276,15 @@ export const SettingsView: React.FC = () => {
                     required
                     className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
                   />
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as 'editor' | 'viewer')}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-teal-700 focus:outline-none"
+                    aria-label="Teammate role"
+                  >
+                    <option value="editor">Editor (Can Edit)</option>
+                    <option value="viewer">Viewer (Read-Only)</option>
+                  </select>
                   <button
                     type="submit"
                     disabled={isInviting || !inviteEmail.trim()}
@@ -277,33 +295,89 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </form>
                 <p className="text-[11px] text-slate-500">
-                  Teammates you invite simply sign in with their Google account to sync live in real time — no manual upload needed.
+                  <strong>Editor</strong> can add, edit, and reconcile records. <strong>Viewer</strong> can inspect dashboards, registers, audit findings, and export reports without modifying data.
                 </p>
 
                 {workspaceMeta.invitedEmails.length > 0 && (
-                  <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
-                    {workspaceMeta.invitedEmails.map((email) => (
-                      <div
-                        key={email}
-                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <span className="truncate font-medium text-slate-800">{email}</span>
-                        <button
-                          type="button"
-                          onClick={() => removeInvitedEmail(email)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
-                        >
-                          <X className="h-3 w-3" />
-                          Remove
-                        </button>
-                      </div>
-                    ))}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Invited Emails
+                    </div>
+                    <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+                      {workspaceMeta.invitedEmails.map((email) => {
+                        const isViewerInvite = (workspaceMeta.viewerEmails || []).includes(email);
+                        return (
+                          <div
+                            key={email}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                          >
+                            <span className="truncate font-medium text-slate-800">{email}</span>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={isViewerInvite ? 'viewer' : 'editor'}
+                                onChange={(e) => setInvitedRole(email, e.target.value as 'editor' | 'viewer')}
+                                className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                              >
+                                <option value="editor">Editor</option>
+                                <option value="viewer">View-Only</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => removeInvitedEmail(email)}
+                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
+                              >
+                                <X className="h-3 w-3" />
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {workspaceMeta.memberIds.filter((uid) => uid !== workspaceMeta.ownerId).length > 0 && (
+                  <div className="space-y-1.5 pt-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Joined Teammates (Live Role)
+                    </div>
+                    <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+                      {workspaceMeta.memberIds
+                        .filter((uid) => uid !== workspaceMeta.ownerId)
+                        .map((uid) => {
+                          const isViewerMember = (workspaceMeta.viewerIds || []).includes(uid);
+                          const label = workspaceMeta.memberEmails?.[uid] || uid;
+                          return (
+                            <div
+                              key={uid}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                            >
+                              <span className="truncate font-medium text-slate-800">{label}</span>
+                              <select
+                                value={isViewerMember ? 'viewer' : 'editor'}
+                                onChange={(e) => setMemberRole(uid, e.target.value as 'editor' | 'viewer')}
+                                className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                                  isViewerMember
+                                    ? 'border-slate-300 bg-slate-100 text-slate-700'
+                                    : 'border-teal-300 bg-teal-50 text-teal-900'
+                                }`}
+                              >
+                                <option value="editor">Editor (Can Edit)</option>
+                                <option value="viewer">Viewer (Read-Only)</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                    </div>
                   </div>
                 )}
               </div>
             ) : (
               <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-                You are collaborating live on this shared workspace. Changes you make to materials, labour rates, and rate analyses sync immediately to all connected team members.
+                {currentRole === 'viewer'
+                  ? 'You have View-Only access to this shared workspace. You can browse dashboards, registers, audit findings, and export Excel/PDF reports. Ask the owner to switch your role to Editor to make changes.'
+                  : 'You are collaborating live on this shared workspace as an Editor. Changes you make sync immediately to all connected team members.'}
               </div>
             )}
           </div>
@@ -365,13 +439,15 @@ export const SettingsView: React.FC = () => {
       <form onSubmit={handleSaveSettings} className="rounded-lg border border-slate-200 bg-white p-6 space-y-5">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h2 className="text-sm font-semibold text-slate-900">Report Branding & Defaults</h2>
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Save Settings
-          </button>
+          {canEdit && (
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Save Settings
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

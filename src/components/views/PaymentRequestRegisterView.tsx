@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Copy,
   FileSpreadsheet,
   FileText,
@@ -12,14 +13,27 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { PaymentRequestRecord, PaymentRequestStatus } from '../../types';
+import type {
+  PaymentAllocation,
+  PaymentCategory,
+  PaymentMethod,
+  PaymentRecord,
+  PaymentRequestRecord,
+  PaymentRequestStatus,
+} from '../../types';
 import {
   detectStalePaymentRequest,
+  generateSequentialCode,
   getPaymentRequestDisplayMeta,
+  PAYMENT_CATEGORIES,
+  PAYMENT_METHODS,
   PAYMENT_REQUEST_STATUSES,
+  round2,
+  safeNum,
 } from '../../utils/commercialCalculations';
-import { formatCurrency, formatDateShort } from '../../utils/formatters';
+import { formatCurrency, formatDateShort, generateUid, nowIso, todayIsoDate } from '../../utils/formatters';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
+import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import {
@@ -48,9 +62,12 @@ export const PaymentRequestRegisterView: React.FC = () => {
     payments,
     paymentRequests,
     settings,
+    canEdit,
     duplicatePaymentRequest,
     refreshPaymentRequestBalances,
     deletePaymentRequest,
+    savePaymentRequest,
+    bulkImportPayments,
     pushToast,
   } = useApp();
 
@@ -66,6 +83,13 @@ export const PaymentRequestRegisterView: React.FC = () => {
     diffs: Array<{ poNumber: string; savedOutstanding: number; liveOutstanding: number; savedPaid: number; livePaid: number }>;
   } | null>(null);
   const [sort, setSort] = useState<SortState<PrSortKey> | null>(null);
+  const [payTarget, setPayTarget] = useState<PaymentRequestRecord | null>(null);
+  const [payDate, setPayDate] = useState(todayIsoDate());
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('Bank Transfer');
+  const [payCategory, setPayCategory] = useState<PaymentCategory>('Material');
+  const [payTxnRef, setPayTxnRef] = useState('');
+  const [payNotes, setPayNotes] = useState('');
+  const [isPostingPay, setIsPostingPay] = useState(false);
 
   const handleSort = (key: PrSortKey) => {
     const descDefault: PrSortKey[] = ['requestDate', 'requested'];
@@ -163,6 +187,132 @@ export const PaymentRequestRegisterView: React.FC = () => {
     pushToast(`Exported ${selectedRecords.length} payment request(s) to combined PDF.`);
   };
 
+  const openConvertToPayment = (pr: PaymentRequestRecord) => {
+    setPayTarget(pr);
+    setPayDate(todayIsoDate());
+    setPayMethod(pr.paymentMethod || 'Bank Transfer');
+    setPayCategory(pr.isAdvance ? 'Other' : 'Material');
+    setPayTxnRef('');
+    setPayNotes(`Posted from Payment Request ${pr.requestNumber}`);
+  };
+
+  const previewPaymentGroups = useMemo(() => {
+    if (!payTarget) return [] as Array<{ projectId: string; projectName: string; vendorName: string; amount: number; allocations: PaymentAllocation[]; lineCount: number }>;
+    const projMap = new Map(commercialProjects.map((p) => [p.id, p]));
+    const activePoIds = new Set(purchaseOrders.map((po) => po.id));
+
+    if (payTarget.isAdvance || (payTarget.lines || []).length === 0) {
+      const p = projMap.get(payTarget.projectId);
+      return [
+        {
+          projectId: payTarget.projectId,
+          projectName: p ? `${p.projectCode} · ${p.projectName}` : payTarget.projectId,
+          vendorName: payTarget.vendorName || 'Vendor',
+          amount: round2(safeNum(payTarget.totalRequestedAmount || payTarget.advanceAmount)),
+          allocations: [],
+          lineCount: 0,
+        },
+      ];
+    }
+
+    const groups = new Map<
+      string,
+      { projectId: string; vendorNames: Set<string>; amount: number; allocations: PaymentAllocation[]; lineCount: number }
+    >();
+    for (const line of payTarget.lines) {
+      const amt = round2(safeNum(line.requestedAmount));
+      if (amt <= 0) continue;
+      const pid = line.projectId || payTarget.projectId;
+      const g = groups.get(pid) || {
+        projectId: pid,
+        vendorNames: new Set<string>(),
+        amount: 0,
+        allocations: [],
+        lineCount: 0,
+      };
+      g.amount = round2(g.amount + amt);
+      g.lineCount += 1;
+      if (line.vendorName?.trim()) g.vendorNames.add(line.vendorName.trim());
+      else if (payTarget.vendorName?.trim()) g.vendorNames.add(payTarget.vendorName.trim());
+      if ((line.lineType || 'po') === 'po' && activePoIds.has(line.poId)) {
+        g.allocations.push({ poId: line.poId, amount: amt });
+      }
+      groups.set(pid, g);
+    }
+    return Array.from(groups.values()).map((g) => {
+      const p = projMap.get(g.projectId);
+      const vendors = Array.from(g.vendorNames);
+      return {
+        projectId: g.projectId,
+        projectName: p ? `${p.projectCode} · ${p.projectName}` : g.projectId,
+        vendorName: vendors.length === 1 ? vendors[0] : vendors.length > 1 ? `Multiple (${vendors.length})` : payTarget.vendorName || 'Vendor',
+        amount: g.amount,
+        allocations: g.allocations,
+        lineCount: g.lineCount,
+      };
+    });
+  }, [payTarget, commercialProjects, purchaseOrders]);
+
+  const handleConfirmPostPayment = async () => {
+    if (!canEdit || !payTarget || previewPaymentGroups.length === 0) return;
+    setIsPostingPay(true);
+    try {
+      const ts = nowIso();
+      const existingRefs = payments.map((p) => p.paymentRef);
+      const createdPayments: PaymentRecord[] = [];
+
+      for (const grp of previewPaymentGroups) {
+        const ref = generateSequentialCode([...existingRefs, ...createdPayments.map((x) => x.paymentRef)], 'PAY');
+        createdPayments.push({
+          id: generateUid('pay'),
+          paymentRef: ref,
+          paymentDate: payDate,
+          projectId: grp.projectId,
+          vendorName: grp.vendorName,
+          description: `${payTarget.purpose || payTarget.requestNumber} (from ${payTarget.requestNumber})`,
+          category: payCategory,
+          amount: grp.amount,
+          method: payMethod,
+          transactionRef: payTxnRef.trim(),
+          status: 'Posted',
+          allocations: grp.allocations,
+          remarks: payNotes.trim(),
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+
+      await bulkImportPayments(createdPayments);
+
+      const refsStr = createdPayments.map((x) => x.paymentRef).join(', ');
+      await savePaymentRequest(
+        {
+          ...payTarget,
+          status: 'Paid',
+          history: [
+            ...(payTarget.history || []),
+            {
+              id: generateUid('prh'),
+              savedAt: ts,
+              note: `Marked Paid — Posted voucher(s): ${refsStr}`,
+              totalRequestedAmount: payTarget.totalRequestedAmount,
+              totalOutstandingBefore: payTarget.totalOutstandingBeforeSnapshot,
+              totalPreviousPayments: payTarget.totalPreviousPaymentsSnapshot,
+              linesSnapshot: payTarget.lines || [],
+            },
+          ],
+          updatedAt: ts,
+        },
+        true
+      );
+
+      pushToast(`Posted ${createdPayments.length} payment voucher(s) (${refsStr}) and marked ${payTarget.requestNumber} as Paid.`);
+      setPayTarget(null);
+    } finally {
+      setIsPostingPay(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -172,30 +322,32 @@ export const PaymentRequestRegisterView: React.FC = () => {
             Create single or multi-project/multi-PO/without-PO sheets, and select multiple requests to download together as Excel or PDF.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setIsAdvanceInit(true);
-              setModalOpen(true);
-            }}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            + Advance Request
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setIsAdvanceInit(false);
-              setModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
-          >
-            <Plus className="h-3.5 w-3.5" /> New Payment Request
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+                setIsAdvanceInit(true);
+                setModalOpen(true);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              + Advance Request
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+                setIsAdvanceInit(false);
+                setModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+            >
+              <Plus className="h-3.5 w-3.5" /> New Payment Request
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3">
@@ -330,6 +482,16 @@ export const PaymentRequestRegisterView: React.FC = () => {
                       )}
                     </td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
+                      {canEdit && pr.status !== 'Paid' && pr.status !== 'Cancelled' && pr.status !== 'Rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => openConvertToPayment(pr)}
+                          className="mr-1 inline-flex items-center gap-1 rounded border border-emerald-500 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-900 hover:bg-emerald-100"
+                          title="Create Posted Payment(s) and mark this request Paid"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> Record Paid
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => exportPaymentRequestToExcel(pr, commercialProjects, settings)}
@@ -346,34 +508,38 @@ export const PaymentRequestRegisterView: React.FC = () => {
                       >
                         <FileText className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsAdvanceInit(false);
-                          setEditing(pr);
-                          setModalOpen(true);
-                        }}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-200"
-                        title="Edit"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => duplicatePaymentRequest(pr.id)}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-200"
-                        title="Duplicate"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(pr)}
-                        className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                        title="Delete"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {canEdit && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsAdvanceInit(false);
+                              setEditing(pr);
+                              setModalOpen(true);
+                            }}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-200"
+                            title="Edit"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => duplicatePaymentRequest(pr.id)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-200"
+                            title="Duplicate"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(pr)}
+                            className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                            title="Delete"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 );
@@ -428,6 +594,110 @@ export const PaymentRequestRegisterView: React.FC = () => {
         message={`Delete document ${deleteTarget?.requestNumber}? Actual payments and PO balances are unaffected.`}
         confirmLabel="Delete"
       />
+      <Modal
+        open={Boolean(payTarget)}
+        onClose={() => setPayTarget(null)}
+        title={payTarget ? `Record Posted Payment — ${payTarget.requestNumber}` : 'Record Posted Payment'}
+        subtitle="Creates actual Posted voucher(s) in the Payment Register with explicit PO allocations and marks this request Paid."
+        maxWidth="max-w-2xl"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPayTarget(null)}
+              className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isPostingPay || previewPaymentGroups.length === 0}
+              onClick={handleConfirmPostPayment}
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {isPostingPay ? 'Posting…' : `Post ${previewPaymentGroups.length} Payment Voucher${previewPaymentGroups.length === 1 ? '' : 's'}`}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Payment Date *</label>
+              <input
+                type="date"
+                value={payDate}
+                onChange={(e) => setPayDate(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Payment Method</label>
+              <select
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">UTR / Transaction / Cheque Ref</label>
+              <input
+                value={payTxnRef}
+                onChange={(e) => setPayTxnRef(e.target.value)}
+                placeholder="e.g. UTR123456789"
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Category</label>
+              <select
+                value={payCategory}
+                onChange={(e) => setPayCategory(e.target.value as PaymentCategory)}
+                className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              >
+                {PAYMENT_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Remarks</label>
+              <input
+                value={payNotes}
+                onChange={(e) => setPayNotes(e.target.value)}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
+            <div className="text-[11px] font-semibold text-slate-800">
+              Vouchers to be created ({previewPaymentGroups.length}):
+            </div>
+            {previewPaymentGroups.map((g) => (
+              <div
+                key={g.projectId}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white px-3 py-2"
+              >
+                <div>
+                  <div className="font-semibold text-slate-900">{g.projectName}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {g.vendorName} · {g.allocations.length} PO allocation{g.allocations.length === 1 ? '' : 's'}
+                  </div>
+                </div>
+                <div className="font-bold tabular-nums text-emerald-700">
+                  {formatCurrency(g.amount, settings)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Info, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Info, Plus, RotateCcw, ShieldCheck, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode, NavRoute } from '../../types';
 import {
@@ -9,6 +9,7 @@ import {
   PROJECT_STATUSES,
 } from '../../utils/commercialCalculations';
 import { scanCommercialDuplicates } from '../../utils/commercialDuplicates';
+import { computeCommercialReconciliation } from '../../utils/commercialReconciliation';
 import { formatCurrency } from '../../utils/formatters';
 import { CommercialCharts } from '../ui/CommercialCharts';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
@@ -25,12 +26,13 @@ export const CommercialDashboardView: React.FC = () => {
     pettyCashEntries,
     paymentRequests,
     settings,
+    canEdit,
     setRoute,
   } = useApp();
 
   const [projectFilter, setProjectFilter] = useState<string>('All');
   const [vendorFilter, setVendorFilter] = useState<string>('All');
-  const [statusFilter, setStatusFilter] = useState<CommercialProjectStatus | 'All'>('All');
+  const [statusFilter, setStatusFilter] = useState<CommercialProjectStatus | 'All' | 'Exclude_Closed'>('Exclude_Closed');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [marginMode, setMarginMode] = useState<MarginBasisMode>('po_plus_additional');
@@ -53,6 +55,20 @@ export const CommercialDashboardView: React.FC = () => {
         paymentRequests,
       }),
     [commercialProjects, purchaseOrders, payments, otherCosts, pettyCashEntries, paymentRequests]
+  );
+
+  const reconciliationSummary = useMemo(
+    () =>
+      computeCommercialReconciliation(
+        { projects: commercialProjects, purchaseOrders, payments },
+        settings.defaultPaymentRequestBasis || 'incl_gst'
+      ),
+    [commercialProjects, purchaseOrders, payments, settings.defaultPaymentRequestBasis]
+  );
+
+  const closedProjectsCount = useMemo(
+    () => commercialProjects.filter((p) => p.status === 'Closed').length,
+    [commercialProjects]
   );
 
   const hasMasterCsvLoaded = useMemo(() => {
@@ -110,7 +126,7 @@ export const CommercialDashboardView: React.FC = () => {
   const resetFilters = () => {
     setProjectFilter('All');
     setVendorFilter('All');
-    setStatusFilter('All');
+    setStatusFilter('Exclude_Closed');
     setDateFrom('');
     setDateTo('');
   };
@@ -169,45 +185,70 @@ export const CommercialDashboardView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setDuplicatesOpen(true)}
+            onClick={() => setRoute('comm_reconciliation')}
             className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
-              duplicateSummary.exactExtraCount > 0
+              reconciliationSummary.totalActionableIssues > 0
                 ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
                 : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            Remove Duplicates
-            {duplicateSummary.exactExtraCount > 0 && (
-              <span className="ml-0.5 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                {duplicateSummary.exactExtraCount}
+            {reconciliationSummary.totalActionableIssues > 0 ? (
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+            )}
+            Audit &amp; Reconcile
+            {reconciliationSummary.totalActionableIssues > 0 && (
+              <span className="ml-0.5 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                {reconciliationSummary.totalActionableIssues}
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAutoLoadMasterCsv(false);
-              setMasterImportOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
-          >
-            <Upload className="h-3.5 w-3.5" /> CSV Template & Import
-          </button>
-          <button
-            type="button"
-            onClick={() => setRoute('comm_projects')}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            + Add Project
-          </button>
-          <button
-            type="button"
-            onClick={() => setPrModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
-          >
-            <Plus className="h-3.5 w-3.5" /> Create Payment Request
-          </button>
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                onClick={() => setDuplicatesOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+                  duplicateSummary.exactExtraCount > 0
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Remove Duplicates
+                {duplicateSummary.exactExtraCount > 0 && (
+                  <span className="ml-0.5 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {duplicateSummary.exactExtraCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoLoadMasterCsv(false);
+                  setMasterImportOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
+              >
+                <Upload className="h-3.5 w-3.5" /> CSV Template &amp; Import
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoute('comm_projects')}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                + Add Project
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Payment Request
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -263,10 +304,11 @@ export const CommercialDashboardView: React.FC = () => {
         </select>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as CommercialProjectStatus | 'All')}
-          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+          onChange={(e) => setStatusFilter(e.target.value as CommercialProjectStatus | 'All' | 'Exclude_Closed')}
+          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
         >
-          <option value="All">All Statuses</option>
+          <option value="Exclude_Closed">Excl. Closed (Default)</option>
+          <option value="All">All Statuses (Incl. Closed)</option>
           {PROJECT_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
         </select>
         <input
@@ -311,6 +353,21 @@ export const CommercialDashboardView: React.FC = () => {
           <RotateCcw className="h-3 w-3" /> Reset
         </button>
       </div>
+
+      {statusFilter === 'Exclude_Closed' && closedProjectsCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
+          <span>
+            <strong>{closedProjectsCount} Closed project{closedProjectsCount === 1 ? '' : 's'}</strong> excluded from Dashboard KPIs and charts by default.
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('All')}
+            className="font-medium text-teal-800 hover:underline"
+          >
+            Include Closed projects
+          </button>
+        </div>
+      )}
 
       {/* 13 KPI Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

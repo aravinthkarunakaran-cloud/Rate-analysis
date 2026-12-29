@@ -110,7 +110,7 @@ export const MARGIN_MODE_OPTIONS: Array<{ value: MarginBasisMode; label: string;
   },
 ];
 
-function round2(n: number): number {
+export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
@@ -480,7 +480,7 @@ export function computeProjectCommercials(
 export interface CommercialDashboardFilters {
   projectId?: string | 'All';
   vendorName?: string | 'All';
-  status?: CommercialProjectStatus | 'All';
+  status?: CommercialProjectStatus | 'All' | 'Exclude_Closed';
   dateFrom?: string;
   dateTo?: string;
 }
@@ -531,7 +531,11 @@ export function computeCommercialDashboard(
 
   const filteredProjects = data.projects.filter((p) => {
     if (projFilter && p.id !== projFilter) return false;
-    if (statusFilter && p.status !== statusFilter) return false;
+    if (statusFilter === 'Exclude_Closed') {
+      if (p.status === 'Closed') return false;
+    } else if (statusFilter && p.status !== statusFilter) {
+      return false;
+    }
     if (from && p.startDate && p.startDate < from) return false;
     if (to && p.startDate && p.startDate > to) return false;
     return true;

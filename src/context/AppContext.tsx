@@ -268,12 +268,16 @@ interface AppContextValue {
   workspaceMeta: WorkspaceMeta | null;
   activeWorkspaceId: string | null;
   isWorkspaceOwner: boolean;
+  currentRole: 'owner' | 'editor' | 'viewer';
+  canEdit: boolean;
   cloudError: string | null;
   signInWithGoogle: () => Promise<void>;
   signOutCloud: () => Promise<void>;
   uploadLocalToCloud: () => Promise<void>;
-  inviteTeammate: (email: string) => Promise<void>;
+  inviteTeammate: (email: string, role?: 'editor' | 'viewer') => Promise<void>;
   removeInvitedEmail: (email: string) => Promise<void>;
+  setInvitedRole: (email: string, role: 'editor' | 'viewer') => Promise<void>;
+  setMemberRole: (memberUid: string, role: 'editor' | 'viewer') => Promise<void>;
   importAttachedWorkingSheet: () => Promise<void>;
 
   materials: MaterialRecord[];
@@ -414,6 +418,7 @@ const VALID_ROUTES: NavRoute[] = [
   'comm_petty_cash',
   'comm_outstanding',
   'comm_payment_requests',
+  'comm_reconciliation',
   'comm_reports',
   'settings',
 ];
@@ -510,6 +515,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isWorkspaceOwner = Boolean(
     cloudUser && workspaceMeta && workspaceMeta.ownerId === cloudUser.uid
   );
+  const currentRole: 'owner' | 'editor' | 'viewer' = !cloudUser || !workspaceMeta
+    ? 'owner'
+    : workspaceMeta.ownerId === cloudUser.uid
+      ? 'owner'
+      : (workspaceMeta.viewerIds || []).includes(cloudUser.uid)
+        ? 'viewer'
+        : 'editor';
+  const canEdit = currentRole !== 'viewer';
 
   const pushToast = useCallback((text: string, type: ToastMessage['type'] = 'success') => {
     const id = generateUid('toast');
@@ -753,6 +766,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ownerId: cloudUid,
             memberIds: [cloudUid],
             invitedEmails: [],
+            viewerIds: [],
+            viewerEmails: [],
+            memberEmails: cloudEmail ? { [cloudUid]: cloudEmail.trim().toLowerCase() } : {},
           };
           const snap = localRef.current;
           const hasLocal =
@@ -1183,7 +1199,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [cloudUser, markSaved, pushToast]);
 
   const inviteTeammate = useCallback(
-    async (email: string) => {
+    async (email: string, role: 'editor' | 'viewer' = 'editor') => {
       const clean = email.trim().toLowerCase();
       const wsMeta = wsMetaRef.current;
       if (!cloudUser || !wsMeta) return;
@@ -1209,9 +1225,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       setSaveStatus('saving');
       try {
-        await firestoreRepository.inviteTeammate(wsMeta.workspaceId, clean);
+        await firestoreRepository.inviteTeammate(wsMeta.workspaceId, clean, role);
         markSaved();
-        pushToast(`Invited ${clean}. They will join automatically upon signing in with Google.`);
+        pushToast(`Invited ${clean} as ${role === 'viewer' ? 'View-Only' : 'Editor'}.`);
       } catch (err) {
         setSaveStatus('error');
         setCloudError(err instanceof Error ? err.message : 'Failed to invite teammate.');
@@ -1235,6 +1251,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(err instanceof Error ? err.message : 'Failed to remove invite.');
         pushToast('Failed to remove invited email.', 'error');
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const setInvitedRole = useCallback(
+    async (email: string, role: 'editor' | 'viewer') => {
+      const wsMeta = wsMetaRef.current;
+      if (!cloudUser || !wsMeta || wsMeta.ownerId !== cloudUser.uid) return;
+      const clean = email.trim().toLowerCase();
+      setSaveStatus('saving');
+      try {
+        await firestoreRepository.setInvitedRole(wsMeta.workspaceId, clean, role);
+        markSaved();
+        pushToast(`Updated ${clean} invite role to ${role === 'viewer' ? 'View-Only' : 'Editor'}.`);
+      } catch (err) {
+        setSaveStatus('error');
+        setCloudError(err instanceof Error ? err.message : 'Failed to update invite role.');
+        pushToast('Failed to update invite role.', 'error');
+      }
+    },
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const setMemberRole = useCallback(
+    async (memberUid: string, role: 'editor' | 'viewer') => {
+      const wsMeta = wsMetaRef.current;
+      if (!cloudUser || !wsMeta || wsMeta.ownerId !== cloudUser.uid) return;
+      if (memberUid === wsMeta.ownerId) return;
+      setSaveStatus('saving');
+      try {
+        await firestoreRepository.setMemberRole(wsMeta.workspaceId, memberUid, role);
+        markSaved();
+        const label = wsMeta.memberEmails?.[memberUid] || memberUid;
+        pushToast(`Updated ${label} to ${role === 'viewer' ? 'View-Only' : 'Editor'}.`);
+      } catch (err) {
+        setSaveStatus('error');
+        setCloudError(err instanceof Error ? err.message : 'Failed to update member role.');
+        pushToast('Failed to update member role.', 'error');
       }
     },
     [cloudUser, markSaved, pushToast]
@@ -3559,12 +3614,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         workspaceMeta,
         activeWorkspaceId,
         isWorkspaceOwner,
+        currentRole,
+        canEdit,
         cloudError,
         signInWithGoogle,
         signOutCloud,
         uploadLocalToCloud,
         inviteTeammate,
         removeInvitedEmail,
+        setInvitedRole,
+        setMemberRole,
         importAttachedWorkingSheet,
         materials,
         labour,

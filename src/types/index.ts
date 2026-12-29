@@ -256,6 +256,8 @@ export interface BackupPayload {
   settings: AppSettings;
 }
 
+export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
+
 export type NavRoute =
   | 'dashboard'
   | 'quotes'
@@ -273,6 +275,7 @@ export type NavRoute =
   | 'comm_petty_cash'
   | 'comm_outstanding'
   | 'comm_payment_requests'
+  | 'comm_reconciliation'
   | 'comm_reports'
   | 'settings';
 

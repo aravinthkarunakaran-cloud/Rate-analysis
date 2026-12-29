@@ -129,6 +129,9 @@ export interface WorkspaceMeta {
   ownerId: string;
   memberIds: string[];
   invitedEmails: string[];
+  viewerIds: string[];
+  viewerEmails: string[];
+  memberEmails: Record<string, string>;
 }
 
 // Track existing doc metadata from cloud so updates preserve immutable createdAt & ownerId
@@ -210,6 +213,9 @@ function buildWorkspacePayload(
     ownerId,
     memberIds: uniqueMembers,
     invitedEmails: uniqueInvites,
+    viewerIds: [] as string[],
+    viewerEmails: [] as string[],
+    memberEmails: {} as Record<string, string>,
     companyName: clip(settings.companyName || 'FitOutRate', 160),
     companyAddress: clip(settings.companyAddress || '', 300),
     defaultPreparedBy: clip(settings.defaultPreparedBy || '', 120),
@@ -999,13 +1005,29 @@ export const firestoreRepository = {
         if (!invSnap.empty) {
           const target = invSnap.docs[0];
           const d = target.data();
-          const currentMembers: string[] = Array.isArray(d.memberIds) ? d.memberIds : [d.ownerId];
+          const currentMembers: string[] = Array.isArray(d.memberIds) ? [...d.memberIds] : [d.ownerId];
+          const invitedEmails: string[] = Array.isArray(d.invitedEmails) ? d.invitedEmails : [];
+          const viewerIds: string[] = Array.isArray(d.viewerIds) ? [...d.viewerIds] : [];
+          const viewerEmails: string[] = Array.isArray(d.viewerEmails)
+            ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
+            : [];
+          const memberEmails: Record<string, string> =
+            d.memberEmails && typeof d.memberEmails === 'object' ? { ...d.memberEmails } : {};
+          const shouldBeViewer = viewerEmails.includes(emailLower);
+
           if (!currentMembers.includes(uid)) {
-            await updateDoc(doc(db, 'workspaces', target.id), {
+            const joinPatch: Record<string, unknown> = {
               memberIds: arrayUnion(uid),
+              memberEmails: { ...memberEmails, [uid]: emailLower },
               updatedAt: serverTimestamp(),
-            });
+            };
+            if (shouldBeViewer) {
+              joinPatch.viewerIds = arrayUnion(uid);
+              if (!viewerIds.includes(uid)) viewerIds.push(uid);
+            }
+            await updateDoc(doc(db, 'workspaces', target.id), joinPatch);
             currentMembers.push(uid);
+            memberEmails[uid] = emailLower;
           }
           if (d.createdAt instanceof Timestamp) {
             docMetaCache.set(`workspaces/${target.id}`, { createdAt: d.createdAt, ownerId: d.ownerId });
@@ -1014,7 +1036,10 @@ export const firestoreRepository = {
             workspaceId: target.id,
             ownerId: d.ownerId,
             memberIds: currentMembers,
-            invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],
+            invitedEmails,
+            viewerIds,
+            viewerEmails,
+            memberEmails,
           };
         }
       } catch (err) {
@@ -1038,6 +1063,12 @@ export const firestoreRepository = {
           ownerId: d.ownerId,
           memberIds: Array.isArray(d.memberIds) ? d.memberIds : [uid],
           invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],
+          viewerIds: Array.isArray(d.viewerIds) ? d.viewerIds : [],
+          viewerEmails: Array.isArray(d.viewerEmails)
+            ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
+            : [],
+          memberEmails:
+            d.memberEmails && typeof d.memberEmails === 'object' ? (d.memberEmails as Record<string, string>) : {},
         };
       }
     } catch (err) {
@@ -1067,6 +1098,12 @@ export const firestoreRepository = {
           ownerId: d.ownerId || uid,
           memberIds,
           invitedEmails,
+          viewerIds: Array.isArray(d.viewerIds) ? d.viewerIds : [],
+          viewerEmails: Array.isArray(d.viewerEmails)
+            ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
+            : [],
+          memberEmails:
+            d.memberEmails && typeof d.memberEmails === 'object' ? (d.memberEmails as Record<string, string>) : {},
         };
       }
     } catch {
@@ -1094,6 +1131,12 @@ export const firestoreRepository = {
             ownerId: d.ownerId,
             memberIds: Array.isArray(d.memberIds) ? d.memberIds : [d.ownerId],
             invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],
+            viewerIds: Array.isArray(d.viewerIds) ? d.viewerIds : [],
+            viewerEmails: Array.isArray(d.viewerEmails)
+              ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
+              : [],
+            memberEmails:
+              d.memberEmails && typeof d.memberEmails === 'object' ? (d.memberEmails as Record<string, string>) : {},
           });
           cb.onSettings(mapSettingsPartial(d));
         },
@@ -1396,15 +1439,21 @@ export const firestoreRepository = {
     return unsubs;
   },
 
-  async inviteTeammate(workspaceId: string, email: string): Promise<void> {
+  async inviteTeammate(
+    workspaceId: string,
+    email: string,
+    role: 'editor' | 'viewer' = 'editor'
+  ): Promise<void> {
     const clean = email.trim().toLowerCase();
     if (!clean) return;
     const path = `workspaces/${workspaceId}`;
     try {
-      await updateDoc(doc(db, 'workspaces', workspaceId), {
+      const patch: Record<string, unknown> = {
         invitedEmails: arrayUnion(clean),
         updatedAt: serverTimestamp(),
-      });
+      };
+      patch.viewerEmails = role === 'viewer' ? arrayUnion(clean) : arrayRemove(clean);
+      await updateDoc(doc(db, 'workspaces', workspaceId), patch);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -1416,6 +1465,42 @@ export const firestoreRepository = {
     try {
       await updateDoc(doc(db, 'workspaces', workspaceId), {
         invitedEmails: arrayRemove(clean),
+        viewerEmails: arrayRemove(clean),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  },
+
+  async setInvitedRole(
+    workspaceId: string,
+    email: string,
+    role: 'editor' | 'viewer'
+  ): Promise<void> {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return;
+    const path = `workspaces/${workspaceId}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        viewerEmails: role === 'viewer' ? arrayUnion(clean) : arrayRemove(clean),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  },
+
+  async setMemberRole(
+    workspaceId: string,
+    memberUid: string,
+    role: 'editor' | 'viewer'
+  ): Promise<void> {
+    if (!memberUid) return;
+    const path = `workspaces/${workspaceId}`;
+    try {
+      await updateDoc(doc(db, 'workspaces', workspaceId), {
+        viewerIds: role === 'viewer' ? arrayUnion(memberUid) : arrayRemove(memberUid),
         updatedAt: serverTimestamp(),
       });
     } catch (error) {

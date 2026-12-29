@@ -6,6 +6,10 @@ import {
   scanCommercialDuplicates,
 } from './commercialDuplicates.ts';
 import {
+  computeCommercialReconciliation,
+  parseRemarkPaidAmount,
+} from './commercialReconciliation.ts';
+import {
   calculateAnalysis,
   ensureDefaultTransportMarkup,
   findStaleRows,
@@ -2452,4 +2456,91 @@ const linkScan = scanCommercialDuplicates({
 assert.equal(linkScan.purchaseOrders.length, 1);
 assert.equal(linkScan.purchaseOrders[0].keepId, 'po_linked_old');
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, master-commercial-csv, commercial-duplicates, and backup tests passed.');
+// 21. Reconciliation & Audit Engine + Exclude_Closed dashboard filter
+assert.equal(parseRemarkPaidAmount('Amount paid: ₹1,25,000.50 via NEFT'), 125000.5);
+assert.equal(parseRemarkPaidAmount('Total paid Rs. 45000'), 45000);
+assert.equal(parseRemarkPaidAmount('No payment note here'), null);
+
+const reconProjActive = { ...impProj, id: 'rp_1', projectCode: 'PRJ-A', projectName: 'Alpha', status: 'Active' as const };
+const reconProjClosed = { ...impProj, id: 'rp_2', projectCode: 'PRJ-C', projectName: 'Closed Site', status: 'Closed' as const };
+const reconPo1 = {
+  ...impPo,
+  id: 'rpo_1',
+  poNumber: 'PO-101',
+  projectId: 'rp_1',
+  vendorName: 'Acme Interiors',
+  valueBeforeGst: 10000,
+  gstRate: 18,
+  gstAmount: 1800,
+  totalValueInclGst: 11800,
+  adjustmentAmount: 0,
+  status: 'Open' as const,
+  remarks: 'Amount paid: 10000',
+};
+const reconPo2 = {
+  ...impPo,
+  id: 'rpo_2',
+  poNumber: 'PO-102',
+  projectId: 'rp_1',
+  vendorName: 'Bolt Electricals',
+  valueBeforeGst: 5000,
+  gstRate: 0,
+  gstAmount: 0,
+  totalValueInclGst: 5000,
+  adjustmentAmount: 0,
+  status: 'Open' as const,
+  remarks: 'Fully paid by cheque',
+};
+const reconPayCross = {
+  ...impPay,
+  id: 'rpay_1',
+  paymentRef: 'PAY-101',
+  projectId: 'rp_2', // Mismatched! PO is in rp_1
+  vendorName: 'Acme Interiors',
+  amount: 15000,
+  status: 'Posted' as const,
+  allocations: [{ poId: 'rpo_1', amount: 15000 }], // Overpays 11800 by 3200
+};
+const reconPayUnalloc = {
+  ...impPay,
+  id: 'rpay_2',
+  paymentRef: 'PAY-102',
+  projectId: 'rp_1',
+  vendorName: 'Bolt Electricals',
+  amount: 5000,
+  status: 'Posted' as const,
+  allocations: [],
+};
+const reconReport = computeCommercialReconciliation(
+  {
+    projects: [reconProjActive, reconProjClosed],
+    purchaseOrders: [reconPo1, reconPo2],
+    payments: [reconPayCross, reconPayUnalloc],
+  },
+  'incl_gst'
+);
+assert.equal(reconReport.crossProjectMismatches.length, 1);
+assert.equal(reconReport.crossProjectMismatches[0].recommendedProjectId, 'rp_1');
+assert.equal(reconReport.overpaidPos.length, 1);
+assert.equal(reconReport.overpaidPos[0].overpaidAmount, 3200);
+assert.equal(reconReport.remarkMismatches.length, 2);
+assert.equal(reconReport.remarkMismatches.find((r) => r.po.id === 'rpo_1')?.reason, 'remark_amount_diff');
+assert.equal(reconReport.remarkMismatches.find((r) => r.po.id === 'rpo_2')?.reason, 'remark_paid_zero_linked');
+assert.equal(reconReport.unallocatedPayments.length, 1);
+assert.equal(reconReport.unallocatedPayments[0].candidatePos[0].po.id, 'rpo_2');
+
+const exclClosedDash = computeCommercialDashboard(
+  {
+    projects: [reconProjActive, reconProjClosed],
+    purchaseOrders: [reconPo1, reconPo2],
+    payments: [reconPayCross, reconPayUnalloc],
+    otherCosts: [],
+    paymentRequests: [],
+  },
+  { status: 'Exclude_Closed' },
+  { marginMode: 'po_only', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(exclClosedDash.totalProjects, 1);
+assert.equal(exclClosedDash.projectSummaries[0].project.id, 'rp_1');
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, master-commercial-csv, commercial-duplicates, reconciliation, exclude-closed, and backup tests passed.');

@@ -69,6 +69,14 @@ service cloud.firestore {
       );
     }
 
+    function canEditWorkspace(workspaceId) {
+      return isWorkspaceMember(workspaceId) && (
+        workspaceDoc(workspaceId).data.ownerId == request.auth.uid
+        || !('viewerIds' in workspaceDoc(workspaceId).data)
+        || !(request.auth.uid in workspaceDoc(workspaceId).data.viewerIds)
+      );
+    }
+
     function isDocMemberOrInvited(data) {
       return isSignedIn() && (
         ('memberIds' in data && request.auth.uid in data.memberIds)
@@ -85,8 +93,8 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'memberIds', 'invitedEmails', 'companyName',
-          'companyAddress', 'defaultPreparedBy', 'defaultReportTitle',
+          'ownerId', 'memberIds', 'invitedEmails', 'viewerIds', 'viewerEmails', 'memberEmails',
+          'companyName', 'companyAddress', 'defaultPreparedBy', 'defaultReportTitle',
           'currencyCode', 'currencySymbol', 'decimalPrecision',
           'includeSignatureBlock', 'signatureLabels', 'defaultMarkups',
           'defaultQuoteGstRate', 'defaultCommercialCostBasis', 'defaultPaymentRequestBasis',
@@ -101,6 +109,9 @@ service cloud.firestore {
         && data.invitedEmails is list
         && data.invitedEmails.size() <= 50
         && (data.invitedEmails.size() == 0 || data.invitedEmails[0] is string)
+        && (!('viewerIds' in data) || (data.viewerIds is list && data.viewerIds.size() <= 50 && !(data.ownerId in data.viewerIds)))
+        && (!('viewerEmails' in data) || (data.viewerEmails is list && data.viewerEmails.size() <= 50))
+        && (!('memberEmails' in data) || (data.memberEmails is map && data.memberEmails.size() <= 50))
         && data.companyName is string && data.companyName.size() <= 160
         && isValidOptionalString(data, 'companyAddress', 300)
         && isValidOptionalString(data, 'defaultPreparedBy', 120)
@@ -299,12 +310,33 @@ service cloud.firestore {
         && userEmailLower() != ''
         && userEmailLower() in existing().invitedEmails
         && !('memberIds' in existing() && request.auth.uid in existing().memberIds)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'viewerIds', 'memberEmails', 'updatedAt'])
         && incoming().memberIds is list
         && incoming().memberIds.size() <= 50
         && request.auth.uid in incoming().memberIds
         && incoming().memberIds.size() == existing().memberIds.size() + 1
         && incoming().memberIds.hasAll(existing().memberIds)
+        && (
+          !('viewerEmails' in existing() && userEmailLower() in existing().viewerEmails)
+          || (
+            'viewerIds' in incoming()
+            && incoming().viewerIds is list
+            && incoming().viewerIds.size() <= 50
+            && request.auth.uid in incoming().viewerIds
+            && (!(existing().ownerId in incoming().viewerIds))
+            && (!('viewerIds' in existing()) || incoming().viewerIds.hasAll(existing().viewerIds))
+          )
+        )
+        && (
+          ('viewerEmails' in existing() && userEmailLower() in existing().viewerEmails)
+          || !('viewerIds' in incoming())
+          || ('viewerIds' in existing() && incoming().viewerIds == existing().viewerIds)
+          || (!('viewerIds' in existing()) && incoming().viewerIds.size() == 0)
+        )
+        && (
+          !('memberEmails' in incoming())
+          || (incoming().memberEmails is map && incoming().memberEmails.size() <= 50)
+        )
         && incoming().updatedAt == request.time;
     }
 
@@ -316,7 +348,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'memberIds', 'invitedEmails', 'companyName', 'companyAddress',
+          'memberIds', 'invitedEmails', 'viewerIds', 'viewerEmails', 'memberEmails',
+          'companyName', 'companyAddress',
           'defaultPreparedBy', 'defaultReportTitle', 'currencyCode',
           'currencySymbol', 'decimalPrecision', 'includeSignatureBlock',
           'signatureLabels', 'defaultMarkups', 'defaultQuoteGstRate',
@@ -329,6 +362,11 @@ service cloud.firestore {
       return isVerified()
         && 'memberIds' in existing()
         && request.auth.uid in existing().memberIds
+        && (
+          isOwner(existing().ownerId)
+          || !('viewerIds' in existing())
+          || !(request.auth.uid in existing().viewerIds)
+        )
         && isValidWorkspace(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -580,14 +618,14 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
         allow create: if isVerified()
           && isValidId(workspaceId) && isValidId(materialId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidMaterial(incoming(), materialId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(materialId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidMaterial(incoming(), materialId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -598,7 +636,7 @@ service cloud.firestore {
             'baseRate', 'gstPercent', 'supplier', 'brand', 'remarks',
             'customFields', 'rateHistory', 'updatedAt'
           ]);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(materialId) && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(materialId) && canEditWorkspace(workspaceId);
       }
 
       match /labour/{labourId} {
@@ -606,14 +644,14 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
         allow create: if isVerified()
           && isValidId(workspaceId) && isValidId(labourId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidLabour(incoming(), labourId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(labourId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidLabour(incoming(), labourId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -624,7 +662,7 @@ service cloud.firestore {
             'productivity', 'rateBasis', 'contractor', 'remarks',
             'customFields', 'rateHistory', 'updatedAt'
           ]);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(labourId) && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(labourId) && canEditWorkspace(workspaceId);
       }
 
       match /analyses/{analysisId} {
@@ -632,14 +670,14 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
         allow create: if isVerified()
           && isValidId(workspaceId) && isValidId(analysisId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidAnalysis(incoming(), analysisId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(analysisId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidAnalysis(incoming(), analysisId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -651,7 +689,7 @@ service cloud.firestore {
             'revisionNumber', 'preparedBy', 'status', 'remarks',
             'rows', 'markups', 'revisions', 'updatedAt'
           ]);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(analysisId) && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(analysisId) && canEditWorkspace(workspaceId);
       }
 
       match /quotes/{quoteDocId} {
@@ -663,7 +701,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(quoteDocId)
           && isValidQuote(incoming(), quoteDocId)
@@ -679,8 +717,8 @@ service cloud.firestore {
             'remarks', 'archived', 'linkedAnalysisIds', 'customFields',
             'updatedAt'
           ])
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(quoteDocId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(quoteDocId) && canEditWorkspace(workspaceId);
       }
 
       match /commercialProjects/{projectId} {
@@ -692,7 +730,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(projectId)
           && isValidCommercialProject(incoming(), projectId)
@@ -700,8 +738,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(projectId) && canEditWorkspace(workspaceId);
       }
 
       match /purchaseOrders/{poId} {
@@ -713,7 +751,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(poId)
           && isValidPurchaseOrder(incoming(), poId)
@@ -721,8 +759,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(poId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(poId) && canEditWorkspace(workspaceId);
       }
 
       match /payments/{paymentId} {
@@ -734,7 +772,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(paymentId)
           && isValidPaymentRecord(incoming(), paymentId)
@@ -742,8 +780,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(paymentId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(paymentId) && canEditWorkspace(workspaceId);
       }
 
       match /otherCosts/{costId} {
@@ -755,7 +793,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(costId)
           && isValidOtherProjectCost(incoming(), costId)
@@ -763,8 +801,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(costId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(costId) && canEditWorkspace(workspaceId);
       }
 
       match /paymentRequests/{requestId} {
@@ -776,7 +814,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(requestId)
           && isValidPaymentRequest(incoming(), requestId)
@@ -784,8 +822,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(requestId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(requestId) && canEditWorkspace(workspaceId);
       }
 
       match /pettyCashEntries/{entryId} {
@@ -797,7 +835,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(entryId)
           && isValidPettyCashEntry(incoming(), entryId)
@@ -805,8 +843,8 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isWorkspaceMember(workspaceId);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(entryId) && isWorkspaceMember(workspaceId);
+          && canEditWorkspace(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(entryId) && canEditWorkspace(workspaceId);
       }
 
       match /customColumns/{columnId} {
@@ -814,14 +852,14 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
         allow create: if isVerified()
           && isValidId(workspaceId) && isValidId(columnId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidCustomColumn(incoming(), columnId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerified()
           && isValidId(workspaceId) && isValidId(columnId)
-          && isWorkspaceMember(workspaceId)
+          && canEditWorkspace(workspaceId)
           && isValidCustomColumn(incoming(), columnId)
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
@@ -830,7 +868,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'scope', 'name', 'dataType', 'dropdownOptions', 'calcRule', 'updatedAt'
           ]);
-        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(columnId) && isWorkspaceMember(workspaceId);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(columnId) && canEditWorkspace(workspaceId);
       }
     }
   }

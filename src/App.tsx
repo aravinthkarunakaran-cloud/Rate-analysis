@@ -7,6 +7,7 @@ import {
   Cloud,
   CloudOff,
   Coins,
+  Eye,
   FileBarChart2,
   FileCheck2,
   FilePlus2,
@@ -24,11 +25,13 @@ import {
   Ruler,
   Scale,
   Settings,
+  ShieldCheck,
   Wallet,
   X,
 } from 'lucide-react';
 import { NavRoute } from './types';
 import { useApp } from './context/AppContext';
+import { computeCommercialReconciliation } from './utils/commercialReconciliation';
 import { DashboardView } from './components/views/DashboardView';
 import { QuoteTrackingView } from './components/views/QuoteTrackingView';
 import { RateAnalysisBuilderView } from './components/views/RateAnalysisBuilderView';
@@ -46,6 +49,7 @@ import { OtherCostsView } from './components/views/OtherCostsView';
 import { PettyCashLedgerView } from './components/views/PettyCashLedgerView';
 import { OutstandingSummaryView } from './components/views/OutstandingSummaryView';
 import { PaymentRequestRegisterView } from './components/views/PaymentRequestRegisterView';
+import { CommercialReconciliationView } from './components/views/CommercialReconciliationView';
 import { CommercialReportsView } from './components/views/CommercialReportsView';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { GoogleSignInButton } from './components/ui/GoogleSignInButton';
@@ -70,6 +74,7 @@ const COMMERCIAL_NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.Ele
   { id: 'comm_petty_cash', label: 'Petty Cash Ledger', icon: Coins },
   { id: 'comm_outstanding', label: 'Outstanding Summary', icon: Scale },
   { id: 'comm_payment_requests', label: 'Payment Requests', icon: FileCheck2 },
+  { id: 'comm_reconciliation', label: 'Audit & Reconcile', icon: ShieldCheck },
   { id: 'comm_reports', label: 'Reports & Export', icon: FileBarChart2 },
 ];
 
@@ -97,11 +102,23 @@ export default function App() {
     cloudUser,
     isSigningIn,
     workspaceMeta,
+    currentRole,
+    canEdit,
     cloudError,
     signInWithGoogle,
     signOutCloud,
     createBlankAnalysis,
   } = useApp();
+
+  const reconIssueCount = React.useMemo(
+    () =>
+      computeCommercialReconciliation({
+        projects: commercialProjects,
+        purchaseOrders,
+        payments,
+      }).totalActionableIssues,
+    [commercialProjects, purchaseOrders, payments]
+  );
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -136,6 +153,9 @@ export default function App() {
     if (id === 'comm_petty_cash') return pettyCashEntries.length;
     if (id === 'comm_payment_requests') {
       return paymentRequests.filter((r) => r.status === 'Submitted' || r.status === 'Approved').length;
+    }
+    if (id === 'comm_reconciliation') {
+      return reconIssueCount;
     }
     return null;
   };
@@ -174,6 +194,8 @@ export default function App() {
         return <OutstandingSummaryView />;
       case 'comm_payment_requests':
         return <PaymentRequestRegisterView />;
+      case 'comm_reconciliation':
+        return <CommercialReconciliationView />;
       case 'comm_reports':
         return <CommercialReportsView />;
       case 'settings':
@@ -234,17 +256,24 @@ export default function App() {
         </div>
 
         <div className="px-4 pt-4 pb-2">
-          <button
-            type="button"
-            onClick={async () => {
-              await createBlankAnalysis();
-              setMobileMenuOpen(false);
-            }}
-            className="flex w-full items-center justify-center gap-2 rounded-md bg-teal-600 px-3 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-teal-500 whitespace-nowrap"
-          >
-            <FilePlus2 className="h-4 w-4 shrink-0" />
-            + New Rate Analysis
-          </button>
+          {canEdit ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await createBlankAnalysis();
+                setMobileMenuOpen(false);
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-md bg-teal-600 px-3 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-teal-500 whitespace-nowrap"
+            >
+              <FilePlus2 className="h-4 w-4 shrink-0" />
+              + New Rate Analysis
+            </button>
+          ) : (
+            <div className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300">
+              <Eye className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              View-Only Access
+            </div>
+          )}
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Main navigation">
@@ -363,6 +392,11 @@ export default function App() {
                   <div className="mt-0.5 truncate text-[11px] text-slate-300">
                     {cloudUser.email}
                   </div>
+                  {currentRole === 'viewer' && (
+                    <div className="mt-1 inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                      <Eye className="h-2.5 w-2.5" /> View-Only
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -404,13 +438,19 @@ export default function App() {
             <Menu className="h-5 w-5" />
           </button>
           <span className="font-display text-base font-bold text-slate-900">FitOutRate</span>
-          <button
-            type="button"
-            onClick={createBlankAnalysis}
-            className="rounded-md bg-teal-700 px-2.5 py-1.5 text-xs font-medium text-white whitespace-nowrap"
-          >
-            + New
-          </button>
+          {canEdit ? (
+            <button
+              type="button"
+              onClick={createBlankAnalysis}
+              className="rounded-md bg-teal-700 px-2.5 py-1.5 text-xs font-medium text-white whitespace-nowrap"
+            >
+              + New
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600">
+              <Eye className="h-3 w-3" /> Read-Only
+            </span>
+          )}
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
