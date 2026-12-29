@@ -5,7 +5,11 @@ import type { GstCostBasis } from '../../types';
 import { computePoSnapshot } from '../../utils/commercialCalculations';
 import { formatCurrency } from '../../utils/formatters';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPurchaseOrdersToExcel } from '../../services/commercialExportService';
+
+type OutstdPoSortKey = 'poNumber' | 'project' | 'vendor' | 'poVal' | 'paid' | 'outstd' | 'prior';
+type OutstdGroupSortKey = 'label' | 'count' | 'poVal' | 'paid' | 'outstd' | 'prior';
 
 export const OutstandingSummaryView: React.FC = () => {
   const {
@@ -22,12 +26,27 @@ export const OutstandingSummaryView: React.FC = () => {
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [prPoIds, setPrPoIds] = useState<string[]>([]);
+  const [poSort, setPoSort] = useState<SortState<OutstdPoSortKey> | null>(null);
+  const [groupSort, setGroupSort] = useState<SortState<OutstdGroupSortKey> | null>({
+    key: 'outstd',
+    dir: 'desc',
+  });
+
+  const handlePoSort = (key: OutstdPoSortKey) => {
+    const descDefault: OutstdPoSortKey[] = ['poVal', 'paid', 'outstd', 'prior'];
+    setPoSort((prev) => toggleSort(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
+  };
+
+  const handleGroupSort = (key: OutstdGroupSortKey) => {
+    const descDefault: OutstdGroupSortKey[] = ['count', 'poVal', 'paid', 'outstd', 'prior'];
+    setGroupSort((prev) => toggleSort(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
+  };
 
   const projMap = useMemo(() => new Map(commercialProjects.map((p) => [p.id, p])), [commercialProjects]);
 
   const snapshots = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return purchaseOrders
+    const list = purchaseOrders
       .filter((po) => po.status !== 'Cancelled')
       .map((po) => computePoSnapshot(po, payments, paymentRequests, basis))
       .filter((s) => {
@@ -41,7 +60,33 @@ export const OutstandingSummaryView: React.FC = () => {
         }
         return true;
       });
-  }, [purchaseOrders, payments, paymentRequests, basis, onlyOpen, search, projMap]);
+
+    if (!poSort) return list;
+    return [...list].sort((a, b) => {
+      switch (poSort.key) {
+        case 'poNumber':
+          return compareSortValues(a.po.poNumber, b.po.poNumber, poSort.dir);
+        case 'project':
+          return compareSortValues(
+            projMap.get(a.po.projectId)?.projectName || '',
+            projMap.get(b.po.projectId)?.projectName || '',
+            poSort.dir
+          );
+        case 'vendor':
+          return compareSortValues(a.po.vendorName, b.po.vendorName, poSort.dir);
+        case 'poVal':
+          return compareSortValues(a.applicableValue, b.applicableValue, poSort.dir);
+        case 'paid':
+          return compareSortValues(a.actualPaid, b.actualPaid, poSort.dir);
+        case 'outstd':
+          return compareSortValues(a.outstandingAmount, b.outstandingAmount, poSort.dir);
+        case 'prior':
+          return compareSortValues(a.priorPendingApprovedRequests, b.priorPendingApprovedRequests, poSort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [purchaseOrders, payments, paymentRequests, basis, onlyOpen, search, projMap, poSort]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number; poVal: number; paid: number; outstd: number; prior: number }>();
@@ -59,8 +104,10 @@ export const OutstandingSummaryView: React.FC = () => {
       cur.prior += s.priorPendingApprovedRequests;
       map.set(key, cur);
     }
-    return Array.from(map.values()).sort((a, b) => b.outstd - a.outstd);
-  }, [snapshots, groupBy, projMap]);
+    const list = Array.from(map.values());
+    if (!groupSort) return list.sort((a, b) => b.outstd - a.outstd);
+    return list.sort((a, b) => compareSortValues(a[groupSort.key], b[groupSort.key], groupSort.dir));
+  }, [snapshots, groupBy, projMap, groupSort]);
 
   const totals = snapshots.reduce(
     (a, s) => ({
@@ -138,13 +185,13 @@ export const OutstandingSummaryView: React.FC = () => {
           <table className="w-full min-w-[860px] text-left text-xs">
             <thead className="bg-slate-50 text-[11px] text-slate-600">
               <tr>
-                <th className="px-3 py-2.5">PO No.</th>
-                <th className="px-3 py-2.5">Project</th>
-                <th className="px-3 py-2.5">Vendor</th>
-                <th className="px-3 py-2.5 text-right">PO Value</th>
-                <th className="px-3 py-2.5 text-right">Actual Paid</th>
-                <th className="px-3 py-2.5 text-right">Actual Outstd.</th>
-                <th className="px-3 py-2.5 text-right">Prior Pending PRs*</th>
+                <SortableTh label="PO No." sortKey="poNumber" sort={poSort} onSort={handlePoSort} />
+                <SortableTh label="Project" sortKey="project" sort={poSort} onSort={handlePoSort} />
+                <SortableTh label="Vendor" sortKey="vendor" sort={poSort} onSort={handlePoSort} />
+                <SortableTh label="PO Value" sortKey="poVal" sort={poSort} onSort={handlePoSort} align="right" />
+                <SortableTh label="Actual Paid" sortKey="paid" sort={poSort} onSort={handlePoSort} align="right" />
+                <SortableTh label="Actual Outstd." sortKey="outstd" sort={poSort} onSort={handlePoSort} align="right" />
+                <SortableTh label="Prior Pending PRs*" sortKey="prior" sort={poSort} onSort={handlePoSort} align="right" />
                 <th className="px-3 py-2.5 text-right">Action</th>
               </tr>
             </thead>
@@ -182,12 +229,17 @@ export const OutstandingSummaryView: React.FC = () => {
           <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="bg-slate-50 text-[11px] text-slate-600">
               <tr>
-                <th className="px-3 py-2.5">{groupBy === 'vendor' ? 'Vendor' : 'Project'}</th>
-                <th className="px-3 py-2.5 text-right">Active POs</th>
-                <th className="px-3 py-2.5 text-right">PO Value</th>
-                <th className="px-3 py-2.5 text-right">Actual Paid</th>
-                <th className="px-3 py-2.5 text-right">Actual Outstd.</th>
-                <th className="px-3 py-2.5 text-right">Prior Pending PRs*</th>
+                <SortableTh
+                  label={groupBy === 'vendor' ? 'Vendor' : 'Project'}
+                  sortKey="label"
+                  sort={groupSort}
+                  onSort={handleGroupSort}
+                />
+                <SortableTh label="Active POs" sortKey="count" sort={groupSort} onSort={handleGroupSort} align="right" />
+                <SortableTh label="PO Value" sortKey="poVal" sort={groupSort} onSort={handleGroupSort} align="right" />
+                <SortableTh label="Actual Paid" sortKey="paid" sort={groupSort} onSort={handleGroupSort} align="right" />
+                <SortableTh label="Actual Outstd." sortKey="outstd" sort={groupSort} onSort={handleGroupSort} align="right" />
+                <SortableTh label="Prior Pending PRs*" sortKey="prior" sort={groupSort} onSort={handleGroupSort} align="right" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">

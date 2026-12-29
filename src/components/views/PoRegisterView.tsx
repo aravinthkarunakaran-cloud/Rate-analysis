@@ -5,7 +5,6 @@ import type { PurchaseOrder, PurchaseOrderStatus } from '../../types';
 import {
   calculatePoValues,
   computePoSnapshot,
-  generateSequentialCode,
   PO_STATUSES,
   safeNum,
 } from '../../utils/commercialCalculations';
@@ -14,7 +13,20 @@ import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPurchaseOrdersToExcel } from '../../services/commercialExportService';
+
+type PoSortKey =
+  | 'poNumber'
+  | 'poDate'
+  | 'project'
+  | 'vendor'
+  | 'beforeGst'
+  | 'gst'
+  | 'inclGst'
+  | 'paid'
+  | 'outstanding'
+  | 'status';
 
 export const PoRegisterView: React.FC = () => {
   const {
@@ -43,6 +55,12 @@ export const PoRegisterView: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<PurchaseOrder | null>(null);
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [prPoIds, setPrPoIds] = useState<string[]>([]);
+  const [sort, setSort] = useState<SortState<PoSortKey> | null>(null);
+
+  const handleSort = (key: PoSortKey) => {
+    const numOrDate: PoSortKey[] = ['poDate', 'beforeGst', 'gst', 'inclGst', 'paid', 'outstanding'];
+    setSort((prev) => toggleSort(prev, key, numOrDate.includes(key) ? 'desc' : 'asc'));
+  };
 
   // Form state
   const [poNumber, setPoNumber] = useState('');
@@ -67,7 +85,7 @@ export const PoRegisterView: React.FC = () => {
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return purchaseOrders
+    const list = purchaseOrders
       .filter((po) => {
         if (projectFilter !== 'All' && po.projectId !== projectFilter) return false;
         if (vendorFilter !== 'All' && po.vendorName.trim() !== vendorFilter) return false;
@@ -83,7 +101,39 @@ export const PoRegisterView: React.FC = () => {
       })
       .map((po) => computePoSnapshot(po, payments, paymentRequests, basis))
       .filter((s) => statusFilter === 'All' || s.effectiveStatus === statusFilter);
-  }, [purchaseOrders, payments, paymentRequests, basis, projectFilter, vendorFilter, statusFilter, search, projMap]);
+
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'poNumber':
+          return compareSortValues(a.po.poNumber, b.po.poNumber, sort.dir);
+        case 'poDate':
+          return compareSortValues(a.po.poDate, b.po.poDate, sort.dir);
+        case 'project':
+          return compareSortValues(
+            projMap.get(a.po.projectId)?.projectName || '',
+            projMap.get(b.po.projectId)?.projectName || '',
+            sort.dir
+          );
+        case 'vendor':
+          return compareSortValues(a.po.vendorName, b.po.vendorName, sort.dir);
+        case 'beforeGst':
+          return compareSortValues(a.valueBeforeGst, b.valueBeforeGst, sort.dir);
+        case 'gst':
+          return compareSortValues(a.gstAmount, b.gstAmount, sort.dir);
+        case 'inclGst':
+          return compareSortValues(a.totalValueInclGst, b.totalValueInclGst, sort.dir);
+        case 'paid':
+          return compareSortValues(a.actualPaid, b.actualPaid, sort.dir);
+        case 'outstanding':
+          return compareSortValues(a.outstandingAmount, b.outstandingAmount, sort.dir);
+        case 'status':
+          return compareSortValues(a.effectiveStatus, b.effectiveStatus, sort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [purchaseOrders, payments, paymentRequests, basis, projectFilter, vendorFilter, statusFilter, search, projMap, sort]);
 
   const totals = useMemo(() => {
     return rows.reduce(
@@ -103,7 +153,7 @@ export const PoRegisterView: React.FC = () => {
 
   const openCreate = () => {
     setEditing(null);
-    setPoNumber(generateSequentialCode(purchaseOrders.map((p) => p.poNumber), 'PO'));
+    setPoNumber('');
     setPoDate(todayIsoDate());
     setProjectId(commercialProjects[0]?.id || '');
     setVendorName('');
@@ -269,16 +319,16 @@ export const PoRegisterView: React.FC = () => {
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
               <th className="w-8 px-3 py-2.5" />
-              <th className="px-3 py-2.5">PO No.</th>
-              <th className="px-3 py-2.5">Date</th>
-              <th className="px-3 py-2.5">Project</th>
-              <th className="px-3 py-2.5">Vendor</th>
-              <th className="px-3 py-2.5 text-right">Before GST</th>
-              <th className="px-3 py-2.5 text-right">GST</th>
-              <th className="px-3 py-2.5 text-right">Incl. GST</th>
-              <th className="px-3 py-2.5 text-right">Paid</th>
-              <th className="px-3 py-2.5 text-right">Outstanding</th>
-              <th className="px-3 py-2.5">Status</th>
+              <SortableTh label="PO No." sortKey="poNumber" sort={sort} onSort={handleSort} />
+              <SortableTh label="Date" sortKey="poDate" sort={sort} onSort={handleSort} />
+              <SortableTh label="Project" sortKey="project" sort={sort} onSort={handleSort} />
+              <SortableTh label="Vendor" sortKey="vendor" sort={sort} onSort={handleSort} />
+              <SortableTh label="Before GST" sortKey="beforeGst" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="GST" sortKey="gst" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Incl. GST" sortKey="inclGst" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Paid" sortKey="paid" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Outstanding" sortKey="outstanding" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Status" sortKey="status" sort={sort} onSort={handleSort} />
               <th className="px-3 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
@@ -354,7 +404,12 @@ export const PoRegisterView: React.FC = () => {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">PO Number *</label>
-              <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <input
+                value={poNumber}
+                onChange={(e) => setPoNumber(e.target.value)}
+                placeholder="Enter PO number (e.g. 2026/PO/001)"
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">PO Date</label>

@@ -4,7 +4,6 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   BarChart3,
   CheckSquare,
   Columns3,
@@ -46,9 +45,11 @@ import { QuoteDetailView } from '../ui/QuoteDetailView';
 import { QuoteImportModal } from '../ui/QuoteImportModal';
 import { CustomColumnManager } from '../ui/CustomColumnManager';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { compareSortValues, SortableTh, type SortState, toggleSort as toggleSortState } from '../ui/SortableTh';
 
 type TabMode = 'dashboard' | 'register';
-type SortField = 'dateSubmitted' | 'projectName' | 'firmName' | 'status' | 'totalValue' | 'updatedAt';
+type SortField = string;
+type FirmSummarySortKey = 'label' | 'count' | 'totalValue' | 'wonValue';
 
 interface ColumnDef {
   id: string;
@@ -59,18 +60,18 @@ interface ColumnDef {
 }
 
 const DEFAULT_BASE_COLUMNS: ColumnDef[] = [
-  { id: 'quoteId', label: 'Quote ID' },
+  { id: 'quoteId', label: 'Quote ID', sortKey: 'quoteId' },
   { id: 'firmName', label: 'Firm Name', sortKey: 'firmName' },
   { id: 'projectName', label: 'Project Name', sortKey: 'projectName' },
-  { id: 'boqVersion', label: 'BOQ Version', align: 'center' },
+  { id: 'boqVersion', label: 'BOQ Version', align: 'center', sortKey: 'boqVersion' },
   { id: 'dateSubmitted', label: 'Date Submitted', sortKey: 'dateSubmitted' },
-  { id: 'dateDrawingReceived', label: 'Drawing Received' },
-  { id: 'boqType', label: 'BOQ Type' },
+  { id: 'dateDrawingReceived', label: 'Drawing Received', sortKey: 'dateDrawingReceived' },
+  { id: 'boqType', label: 'BOQ Type', sortKey: 'boqType' },
   { id: 'status', label: 'Current Status', sortKey: 'status' },
-  { id: 'boqValue', label: 'BOQ Value', align: 'right' },
-  { id: 'designFee', label: 'Design Fee', align: 'right' },
-  { id: 'pmcFee', label: 'PMC Fee', align: 'right' },
-  { id: 'gstAmount', label: 'GST Amount', align: 'right' },
+  { id: 'boqValue', label: 'BOQ Value', align: 'right', sortKey: 'boqValue' },
+  { id: 'designFee', label: 'Design Fee', align: 'right', sortKey: 'designFee' },
+  { id: 'pmcFee', label: 'PMC Fee', align: 'right', sortKey: 'pmcFee' },
+  { id: 'gstAmount', label: 'GST Amount', align: 'right', sortKey: 'gstAmount' },
   { id: 'totalValue', label: 'Total Value', align: 'right', sortKey: 'totalValue' },
   { id: 'updatedAt', label: 'Last Updated', sortKey: 'updatedAt' },
 ];
@@ -143,8 +144,8 @@ export const QuoteTrackingView: React.FC = () => {
 
   // Table state persisted in localStorage
   const [prefs, setPrefs] = useState<SavedPrefs>(loadPrefs);
-  const [sortField, setSortField] = useState<SortField>('dateSubmitted');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [sort, setSort] = useState<SortState<SortField>>({ key: 'dateSubmitted', dir: 'desc' });
+  const [firmSort, setFirmSort] = useState<SortState<FirmSummarySortKey>>({ key: 'totalValue', dir: 'desc' });
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkStatusTarget, setBulkStatusTarget] = useState<QuoteStatus>('Under Negotiation');
@@ -174,6 +175,7 @@ export const QuoteTrackingView: React.FC = () => {
       label: c.name,
       align: c.dataType === 'currency' || c.dataType === 'number' || c.dataType === 'percentage' ? 'right' : c.dataType === 'checkbox' ? 'center' : 'left',
       isCustom: true,
+      sortKey: `custom:${c.id}`,
     }));
     const combined = [...DEFAULT_BASE_COLUMNS, ...customDefs];
     if (prefs.columnOrder.length === 0) return combined;
@@ -201,16 +203,28 @@ export const QuoteTrackingView: React.FC = () => {
       includeArchived: showArchived,
     });
     const sorted = [...list].sort((a, b) => {
-      let cmp = 0;
-      if (sortField === 'totalValue') {
-        cmp = (a.totalValue || 0) - (b.totalValue || 0);
-      } else {
-        cmp = String(a[sortField] || '').localeCompare(String(b[sortField] || ''));
+      if (sort.key.startsWith('custom:')) {
+        const cId = sort.key.slice(7);
+        const def = quoteCustomCols.find((c) => c.id === cId);
+        const av = a.customFields?.[cId];
+        const bv = b.customFields?.[cId];
+        if (def && (def.dataType === 'currency' || def.dataType === 'number' || def.dataType === 'percentage')) {
+          return compareSortValues(
+            av === undefined || av === '' || av === null ? null : Number(av),
+            bv === undefined || bv === '' || bv === null ? null : Number(bv),
+            sort.dir
+          );
+        }
+        return compareSortValues(av, bv, sort.dir);
       }
-      return sortDir === 'asc' ? cmp : -cmp;
+      return compareSortValues(
+        (a as unknown as Record<string, unknown>)[sort.key],
+        (b as unknown as Record<string, unknown>)[sort.key],
+        sort.dir
+      );
     });
     return sorted;
-  }, [quotes, search, statusFilter, boqTypeFilter, firmFilter, dateFrom, dateTo, showArchived, sortField, sortDir]);
+  }, [quotes, search, statusFilter, boqTypeFilter, firmFilter, dateFrom, dateTo, showArchived, sort, quoteCustomCols]);
 
   const dashboardMetrics = useMemo(
     () =>
@@ -227,6 +241,16 @@ export const QuoteTrackingView: React.FC = () => {
       }),
     [quotes, prefs.versionMode, search, statusFilter, boqTypeFilter, firmFilter, dateFrom, dateTo]
   );
+
+  const sortedValueByFirm = useMemo(() => {
+    return [...dashboardMetrics.valueByFirm].sort((a, b) =>
+      compareSortValues(a[firmSort.key], b[firmSort.key], firmSort.dir)
+    );
+  }, [dashboardMetrics.valueByFirm, firmSort]);
+
+  const handleFirmSort = (key: FirmSummarySortKey) => {
+    setFirmSort((prev) => toggleSortState(prev, key, key === 'label' ? 'asc' : 'desc'));
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredQuotes.length / prefs.pageSize));
   const safePage = Math.min(page, totalPages);
@@ -262,12 +286,17 @@ export const QuoteTrackingView: React.FC = () => {
   };
 
   const toggleSort = (key: SortField) => {
-    if (sortField === key) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortField(key);
-      setSortDir(key === 'totalValue' || key === 'dateSubmitted' || key === 'updatedAt' ? 'desc' : 'asc');
-    }
+    const descDefault = [
+      'boqValue',
+      'designFee',
+      'pmcFee',
+      'gstAmount',
+      'totalValue',
+      'dateSubmitted',
+      'dateDrawingReceived',
+      'updatedAt',
+    ];
+    setSort((prev) => toggleSortState(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
   };
 
   const toggleColumnVisibility = (id: string) => {
@@ -904,14 +933,14 @@ export const QuoteTrackingView: React.FC = () => {
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <tr>
-                      <th className="px-5 py-2.5">Firm Name</th>
-                      <th className="px-5 py-2.5 text-right">Quotes</th>
-                      <th className="px-5 py-2.5 text-right">Total Quoted (INR)</th>
-                      <th className="px-5 py-2.5 text-right">Total Won (INR)</th>
+                      <SortableTh label="Firm Name" sortKey="label" sort={firmSort} onSort={handleFirmSort} className="px-5" />
+                      <SortableTh label="Quotes" sortKey="count" sort={firmSort} onSort={handleFirmSort} align="right" className="px-5" />
+                      <SortableTh label="Total Quoted (INR)" sortKey="totalValue" sort={firmSort} onSort={handleFirmSort} align="right" className="px-5" />
+                      <SortableTh label="Total Won (INR)" sortKey="wonValue" sort={firmSort} onSort={handleFirmSort} align="right" className="px-5" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {dashboardMetrics.valueByFirm.map((f) => (
+                    {sortedValueByFirm.map((f) => (
                       <tr key={f.label} className="hover:bg-slate-50">
                         <td className="px-5 py-2.5 font-medium text-slate-900">{f.label}</td>
                         <td className="px-5 py-2.5 text-right font-mono tabular-nums">{f.count}</td>
@@ -1116,35 +1145,15 @@ export const QuoteTrackingView: React.FC = () => {
                       />
                     </th>
                     {visibleColumns.map((col) => (
-                      <th
+                      <SortableTh
                         key={col.id}
-                        className={`px-3 py-2.5 whitespace-nowrap ${
-                          col.align === 'right'
-                            ? 'text-right'
-                            : col.align === 'center'
-                              ? 'text-center'
-                              : 'text-left'
-                        }`}
-                      >
-                        {col.sortKey ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleSort(col.sortKey!)}
-                            className={`inline-flex items-center gap-1 hover:text-slate-900 ${
-                              col.align === 'right' ? 'flex-row-reverse' : ''
-                            }`}
-                          >
-                            {col.label}
-                            <ArrowUpDown
-                              className={`h-3 w-3 ${
-                                sortField === col.sortKey ? 'text-teal-700' : 'text-slate-300'
-                              }`}
-                            />
-                          </button>
-                        ) : (
-                          col.label
-                        )}
-                      </th>
+                        label={col.label}
+                        sortKey={col.sortKey || col.id}
+                        sort={sort}
+                        onSort={toggleSort}
+                        align={col.align}
+                        className="whitespace-nowrap"
+                      />
                     ))}
                     <th className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
                   </tr>

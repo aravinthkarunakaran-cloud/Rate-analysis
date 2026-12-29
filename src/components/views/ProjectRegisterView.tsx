@@ -14,7 +14,10 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CustomColumnManager } from '../ui/CustomColumnManager';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { ProjectDetailView } from '../ui/ProjectDetailView';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportProjectsToExcel } from '../../services/commercialExportService';
+
+type ProjectSortKey = string;
 
 export const ProjectRegisterView: React.FC = () => {
   const {
@@ -43,6 +46,12 @@ export const ProjectRegisterView: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<CommercialProject | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CommercialProject | null>(null);
+  const [sort, setSort] = useState<SortState<ProjectSortKey> | null>(null);
+
+  const handleSort = (key: ProjectSortKey) => {
+    const descDefault = ['revisedAwarded', 'poInclGst', 'estCost', 'estProfit', 'marginPct'].includes(key);
+    setSort((prev) => toggleSort(prev, key, descDefault ? 'desc' : 'asc'));
+  };
 
   // Form state
   const [projectCode, setProjectCode] = useState('');
@@ -68,7 +77,7 @@ export const ProjectRegisterView: React.FC = () => {
 
   const summaries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return commercialProjects
+    const list = commercialProjects
       .filter((p) => {
         if (statusFilter !== 'All' && p.status !== statusFilter) return false;
         if (q) {
@@ -87,7 +96,47 @@ export const ProjectRegisterView: React.FC = () => {
           outstandingBasis: settings.defaultPaymentRequestBasis || 'incl_gst',
         })
       );
-  }, [commercialProjects, purchaseOrders, payments, otherCosts, paymentRequests, search, statusFilter, settings]);
+
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      if (sort.key.startsWith('cc:')) {
+        const colId = sort.key.slice(3);
+        const col = projectCols.find((c) => c.id === colId);
+        const av = a.project.customFields?.[colId];
+        const bv = b.project.customFields?.[colId];
+        if (col && (col.dataType === 'number' || col.dataType === 'currency' || col.dataType === 'percentage')) {
+          return compareSortValues(
+            av === undefined || av === '' ? null : Number(av),
+            bv === undefined || bv === '' ? null : Number(bv),
+            sort.dir
+          );
+        }
+        return compareSortValues(av, bv, sort.dir);
+      }
+      switch (sort.key) {
+        case 'code':
+          return compareSortValues(a.project.projectCode, b.project.projectCode, sort.dir);
+        case 'name':
+          return compareSortValues(a.project.projectName, b.project.projectName, sort.dir);
+        case 'client':
+          return compareSortValues(a.project.clientName, b.project.clientName, sort.dir);
+        case 'status':
+          return compareSortValues(a.project.status, b.project.status, sort.dir);
+        case 'revisedAwarded':
+          return compareSortValues(a.revisedAwardedValue, b.revisedAwardedValue, sort.dir);
+        case 'poInclGst':
+          return compareSortValues(a.totalPoValueInclGst, b.totalPoValueInclGst, sort.dir);
+        case 'estCost':
+          return compareSortValues(a.estimatedProjectCost, b.estimatedProjectCost, sort.dir);
+        case 'estProfit':
+          return compareSortValues(a.estimatedProjectProfit, b.estimatedProjectProfit, sort.dir);
+        case 'marginPct':
+          return compareSortValues(a.estimatedMarginPercent, b.estimatedMarginPercent, sort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [commercialProjects, purchaseOrders, payments, otherCosts, paymentRequests, search, statusFilter, settings, sort, projectCols]);
 
   if (activeProject) {
     return (
@@ -237,17 +286,30 @@ export const ProjectRegisterView: React.FC = () => {
         <table className="w-full min-w-[960px] text-left text-xs">
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
-              <th className="px-3 py-2.5">Code</th>
-              <th className="px-3 py-2.5">Project Name</th>
-              <th className="px-3 py-2.5">Client</th>
-              <th className="px-3 py-2.5">Status</th>
-              <th className="px-3 py-2.5 text-right">Revised Awarded</th>
-              <th className="px-3 py-2.5 text-right">POs (Incl. GST)</th>
-              <th className="px-3 py-2.5 text-right">Est. Cost</th>
-              <th className="px-3 py-2.5 text-right">Est. Profit</th>
-              <th className="px-3 py-2.5 text-right">Margin %</th>
+              <SortableTh label="Code" sortKey="code" sort={sort} onSort={handleSort} />
+              <SortableTh label="Project Name" sortKey="name" sort={sort} onSort={handleSort} />
+              <SortableTh label="Client" sortKey="client" sort={sort} onSort={handleSort} />
+              <SortableTh label="Status" sortKey="status" sort={sort} onSort={handleSort} />
+              <SortableTh label="Revised Awarded" sortKey="revisedAwarded" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="POs (Incl. GST)" sortKey="poInclGst" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Est. Cost" sortKey="estCost" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Est. Profit" sortKey="estProfit" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Margin %" sortKey="marginPct" sort={sort} onSort={handleSort} align="right" />
               {projectCols.map((c) => (
-                <th key={c.id} className="px-3 py-2.5">{c.name}</th>
+                <SortableTh
+                  key={c.id}
+                  label={c.name}
+                  sortKey={`cc:${c.id}`}
+                  sort={sort}
+                  onSort={handleSort}
+                  align={
+                    c.dataType === 'number' || c.dataType === 'currency' || c.dataType === 'percentage'
+                      ? 'right'
+                      : c.dataType === 'checkbox'
+                        ? 'center'
+                        : 'left'
+                  }
+                />
               ))}
               <th className="px-3 py-2.5 text-right">Actions</th>
             </tr>

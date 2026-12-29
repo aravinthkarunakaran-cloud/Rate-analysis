@@ -383,7 +383,9 @@ export function computeProjectCommercials(
 
   const poSnapshots: PoCommercialSnapshot[] = [];
   for (const po of projectPos) {
-    const snap = computePoSnapshot(po, projectPayments, projectPrs, outstandingBasis);
+    // Match PO-allocated payments across ALL payments by poId, even when the payment
+    // was logged under a general bank/unassigned project (e.g., PRJ-0048 / PRJ-0020).
+    const snap = computePoSnapshot(po, allPayments, allPaymentRequests, outstandingBasis);
     poSnapshots.push(snap);
     if (po.status !== 'Cancelled') {
       activePoCount += 1;
@@ -553,6 +555,15 @@ export function computeCommercialDashboard(
     return true;
   });
 
+  // For PO allocation matching (paid / outstanding / vendor totals), include payments
+  // linked to a PO even if their payment.projectId is a general/unassigned project.
+  const poAllocationPayments = data.payments.filter((p) => {
+    if (vendorFilter && p.vendorName.trim().toLowerCase() !== vendorFilter) return false;
+    if (from && p.paymentDate && p.paymentDate < from) return false;
+    if (to && p.paymentDate && p.paymentDate > to) return false;
+    return true;
+  });
+
   const filteredCosts = data.otherCosts.filter((c) => {
     if (!filteredProjectIds.has(c.projectId)) return false;
     if (vendorFilter && c.vendorName.trim().toLowerCase() !== vendorFilter) return false;
@@ -570,7 +581,7 @@ export function computeCommercialDashboard(
   });
 
   const projectSummaries = filteredProjects.map((proj) =>
-    computeProjectCommercials(proj, filteredPos, filteredPayments, filteredCosts, filteredPrs, options)
+    computeProjectCommercials(proj, filteredPos, poAllocationPayments, filteredCosts, filteredPrs, options)
   );
 
   const totalActiveProjects = filteredProjects.filter((p) => p.status === 'Active').length;
@@ -585,7 +596,9 @@ export function computeCommercialDashboard(
     projectSummaries.reduce((a, s) => a + s.totalPoValueInclGst, 0)
   );
   const totalPaymentsMade = round2(
-    projectSummaries.reduce((a, s) => a + s.totalProjectPaymentsMade, 0)
+    filteredPayments
+      .filter((p) => p.status === 'Posted')
+      .reduce((a, p) => a + safeNum(p.amount), 0)
   );
   const totalOutstandingPoAmount = round2(
     projectSummaries.reduce((a, s) => a + s.totalOutstandingPoAmount, 0)
@@ -623,7 +636,7 @@ export function computeCommercialDashboard(
       paid: 0,
       outstanding: 0,
     };
-    const paid = getPoAllocatedPayments(po.id, filteredPayments);
+    const paid = getPoAllocatedPayments(po.id, poAllocationPayments);
     const appVal = getPoApplicableValue(po, outstandingBasis);
     cur.poCount += 1;
     cur.totalInclGst = round2(cur.totalInclGst + safeNum(po.totalValueInclGst) + safeNum(po.adjustmentAmount));

@@ -397,6 +397,14 @@ export const storageRepository = {
     await db.delete('commercialProjects', id);
   },
 
+  async deleteCommercialProjectsBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('commercialProjects', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
+  },
+
   // --- Purchase Orders ---
   async savePurchaseOrder(record: PurchaseOrder): Promise<void> {
     const db = await getDb();
@@ -414,6 +422,14 @@ export const storageRepository = {
   async deletePurchaseOrder(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('purchaseOrders', id);
+  },
+
+  async deletePurchaseOrdersBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('purchaseOrders', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
   },
 
   // --- Payments ---
@@ -435,6 +451,14 @@ export const storageRepository = {
     await db.delete('payments', id);
   },
 
+  async deletePaymentsBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('payments', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
+  },
+
   // --- Other Project Costs ---
   async saveOtherCost(record: OtherProjectCost): Promise<void> {
     const db = await getDb();
@@ -452,6 +476,14 @@ export const storageRepository = {
   async deleteOtherCost(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('otherCosts', id);
+  },
+
+  async deleteOtherCostsBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('otherCosts', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
   },
 
   // --- Payment Requests ---
@@ -490,6 +522,14 @@ export const storageRepository = {
   async deletePettyCashEntry(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('pettyCashEntries', id);
+  },
+
+  async deletePettyCashEntriesBulk(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const db = await getDb();
+    const tx = db.transaction('pettyCashEntries', 'readwrite');
+    await Promise.all(ids.map((id) => tx.store.delete(id)));
+    await tx.done;
   },
 
   async saveCustomColumn(col: CustomColumnDefinition): Promise<void> {

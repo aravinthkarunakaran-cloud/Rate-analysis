@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowUpDown,
   Columns3,
   Copy,
   Download,
@@ -26,8 +25,9 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ExcelImportModal } from '../ui/ExcelImportModal';
 import { LibraryRateHistoryModal } from '../ui/RevisionHistoryModal';
 import { DuplicateRecordsModal } from '../ui/DuplicateRecordsModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort as toggleSortState } from '../ui/SortableTh';
 
-type SortKey = 'labourCode' | 'description' | 'trade' | 'unit' | 'baseRate' | 'updatedAt';
+type SortKey = string;
 
 export const LabourLibraryView: React.FC = () => {
   const {
@@ -59,8 +59,7 @@ export const LabourLibraryView: React.FC = () => {
   const [tradeFilter, setTradeFilter] = useState('All');
   const [unitFilter, setUnitFilter] = useState('All');
   const [basisFilter, setBasisFilter] = useState('All');
-  const [sortKey, setSortKey] = useState<SortKey>('labourCode');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sort, setSort] = useState<SortState<SortKey>>({ key: 'labourCode', dir: 'asc' });
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<LabourRecord | null>(null);
@@ -107,24 +106,29 @@ export const LabourLibraryView: React.FC = () => {
     });
 
     list.sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      const cmp =
-        typeof av === 'number' && typeof bv === 'number'
-          ? av - bv
-          : String(av).localeCompare(String(bv));
-      return sortDir === 'asc' ? cmp : -cmp;
+      if (sort.key.startsWith('cc:')) {
+        const colId = sort.key.slice(3);
+        const col = labCols.find((c) => c.id === colId);
+        const av = a.customFields?.[colId];
+        const bv = b.customFields?.[colId];
+        if (col && (col.dataType === 'number' || col.dataType === 'currency' || col.dataType === 'percentage')) {
+          return compareSortValues(
+            av === undefined || av === '' ? null : Number(av),
+            bv === undefined || bv === '' ? null : Number(bv),
+            sort.dir
+          );
+        }
+        return compareSortValues(av, bv, sort.dir);
+      }
+      return compareSortValues((a as unknown as Record<string, unknown>)[sort.key], (b as unknown as Record<string, unknown>)[sort.key], sort.dir);
     });
 
     return list;
-  }, [labour, query, tradeFilter, unitFilter, basisFilter, sortKey, sortDir, labCols]);
+  }, [labour, query, tradeFilter, unitFilter, basisFilter, sort, labCols]);
 
   const toggleSort = (key: SortKey) => {
-    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else {
-      setSortKey(key);
-      setSortDir('asc');
-    }
+    const descDefault = ['baseRate', 'productivity', 'updatedAt'];
+    setSort((prev) => toggleSortState(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
   };
 
   const selectedRecords = useMemo(
@@ -335,44 +339,32 @@ export const LabourLibraryView: React.FC = () => {
                       aria-label="Select all visible labour records"
                     />
                   </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('labourCode')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      ID <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold min-w-[240px]">
-                    <button type="button" onClick={() => toggleSort('description')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Labour Description <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('trade')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Trade <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('unit')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Unit <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('baseRate')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Base Rate <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Rate Basis</th>
-                  <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Output</th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Contractor</th>
+                  <SortableTh label="ID" sortKey="labourCode" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Labour Description" sortKey="description" sort={sort} onSort={toggleSort} className="min-w-[240px] py-3 font-semibold" />
+                  <SortableTh label="Trade" sortKey="trade" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Unit" sortKey="unit" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Base Rate" sortKey="baseRate" sort={sort} onSort={toggleSort} align="right" className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Rate Basis" sortKey="rateBasis" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Output" sortKey="productivity" sort={sort} onSort={toggleSort} align="right" className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Contractor" sortKey="contractor" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
                   {labCols.map((col) => (
-                    <th key={col.id} className="px-3 py-3 font-semibold whitespace-nowrap">
-                      {col.name}
-                    </th>
+                    <SortableTh
+                      key={col.id}
+                      label={col.name}
+                      sortKey={`cc:${col.id}`}
+                      sort={sort}
+                      onSort={toggleSort}
+                      align={
+                        col.dataType === 'number' ||
+                        col.dataType === 'currency' ||
+                        col.dataType === 'percentage'
+                          ? 'right'
+                          : 'left'
+                      }
+                      className="py-3 font-semibold whitespace-nowrap"
+                    />
                   ))}
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('updatedAt')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Updated <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
+                  <SortableTh label="Updated" sortKey="updatedAt" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
                   <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Actions</th>
                 </tr>
               </thead>

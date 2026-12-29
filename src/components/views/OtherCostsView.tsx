@@ -15,7 +15,20 @@ import { formatCurrency, formatDateShort, generateUid, nowIso, todayIsoDate } fr
 import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportOtherCostsToExcel } from '../../services/commercialExportService';
+
+type OtherCostSortKey =
+  | 'costRef'
+  | 'costDate'
+  | 'project'
+  | 'category'
+  | 'description'
+  | 'paidBy'
+  | 'beforeGst'
+  | 'total'
+  | 'entryType'
+  | 'marginImpact';
 
 export const OtherCostsView: React.FC = () => {
   const {
@@ -54,6 +67,12 @@ export const OtherCostsView: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<OtherProjectCost | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<OtherProjectCost | null>(null);
+  const [sort, setSort] = useState<SortState<OtherCostSortKey> | null>(null);
+
+  const handleSort = (key: OtherCostSortKey) => {
+    const descDefault: OtherCostSortKey[] = ['costDate', 'beforeGst', 'total'];
+    setSort((prev) => toggleSort(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
+  };
 
   // Form
   const [costRef, setCostRef] = useState('');
@@ -76,7 +95,7 @@ export const OtherCostsView: React.FC = () => {
     const paidByFilterKey = paidByFilter !== 'All' && paidByFilter !== '__unassigned__'
       ? normalizePersonKey(paidByFilter)
       : null;
-    return otherCosts.filter((c) => {
+    const list = otherCosts.filter((c) => {
       if (projectFilter !== 'All' && c.projectId !== projectFilter) return false;
       if (paidByFilter === '__unassigned__' && normalizePersonKey(c.paidBy)) return false;
       if (paidByFilterKey && normalizePersonKey(c.paidBy) !== paidByFilterKey) return false;
@@ -91,7 +110,39 @@ export const OtherCostsView: React.FC = () => {
       }
       return true;
     });
-  }, [otherCosts, projectFilter, paidByFilter, search]);
+
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'costRef':
+          return compareSortValues(a.costRef, b.costRef, sort.dir);
+        case 'costDate':
+          return compareSortValues(a.costDate, b.costDate, sort.dir);
+        case 'project':
+          return compareSortValues(
+            projMap.get(a.projectId)?.projectName || '',
+            projMap.get(b.projectId)?.projectName || '',
+            sort.dir
+          );
+        case 'category':
+          return compareSortValues(a.category, b.category, sort.dir);
+        case 'description':
+          return compareSortValues(a.description, b.description, sort.dir);
+        case 'paidBy':
+          return compareSortValues(a.paidBy || '', b.paidBy || '', sort.dir);
+        case 'beforeGst':
+          return compareSortValues(a.amountBeforeGst, b.amountBeforeGst, sort.dir);
+        case 'total':
+          return compareSortValues(a.totalAmount, b.totalAmount, sort.dir);
+        case 'entryType':
+          return compareSortValues(a.entryType, b.entryType, sort.dir);
+        case 'marginImpact':
+          return compareSortValues(isOtherCostIncludedInMargin(a), isOtherCostIncludedInMargin(b), sort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [otherCosts, projectFilter, paidByFilter, search, projMap, sort]);
 
   const includedTotal = filtered
     .filter(isOtherCostIncludedInMargin)
@@ -212,16 +263,16 @@ export const OtherCostsView: React.FC = () => {
         <table className="w-full min-w-[1040px] text-left text-xs">
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
-              <th className="px-3 py-2.5">Ref</th>
-              <th className="px-3 py-2.5">Date</th>
-              <th className="px-3 py-2.5">Project</th>
-              <th className="px-3 py-2.5">Category</th>
-              <th className="px-3 py-2.5">Description</th>
-              <th className="px-3 py-2.5">Paid By</th>
-              <th className="px-3 py-2.5 text-right">Before GST</th>
-              <th className="px-3 py-2.5 text-right">Total</th>
-              <th className="px-3 py-2.5">Entry Type</th>
-              <th className="px-3 py-2.5">Margin Impact</th>
+              <SortableTh label="Ref" sortKey="costRef" sort={sort} onSort={handleSort} />
+              <SortableTh label="Date" sortKey="costDate" sort={sort} onSort={handleSort} />
+              <SortableTh label="Project" sortKey="project" sort={sort} onSort={handleSort} />
+              <SortableTh label="Category" sortKey="category" sort={sort} onSort={handleSort} />
+              <SortableTh label="Description" sortKey="description" sort={sort} onSort={handleSort} />
+              <SortableTh label="Paid By" sortKey="paidBy" sort={sort} onSort={handleSort} />
+              <SortableTh label="Before GST" sortKey="beforeGst" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Total" sortKey="total" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Entry Type" sortKey="entryType" sort={sort} onSort={handleSort} />
+              <SortableTh label="Margin Impact" sortKey="marginImpact" sort={sort} onSort={handleSort} />
               <th className="px-3 py-2.5 text-right">Actions</th>
             </tr>
           </thead>

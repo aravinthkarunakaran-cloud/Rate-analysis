@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Info, Plus, RotateCcw, Upload } from 'lucide-react';
+import { Info, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode } from '../../types';
 import {
@@ -8,10 +8,12 @@ import {
   MARGIN_MODE_OPTIONS,
   PROJECT_STATUSES,
 } from '../../utils/commercialCalculations';
+import { scanCommercialDuplicates } from '../../utils/commercialDuplicates';
 import { formatCurrency } from '../../utils/formatters';
 import { CommercialCharts } from '../ui/CommercialCharts';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { CommercialMasterImportModal } from '../ui/CommercialMasterImportModal';
+import { CommercialDuplicatesModal } from '../ui/CommercialDuplicatesModal';
 
 export const CommercialDashboardView: React.FC = () => {
   const {
@@ -19,6 +21,7 @@ export const CommercialDashboardView: React.FC = () => {
     purchaseOrders,
     payments,
     otherCosts,
+    pettyCashEntries,
     paymentRequests,
     settings,
     setRoute,
@@ -35,6 +38,26 @@ export const CommercialDashboardView: React.FC = () => {
   );
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [masterImportOpen, setMasterImportOpen] = useState(false);
+  const [autoLoadMasterCsv, setAutoLoadMasterCsv] = useState(false);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+
+  const duplicateSummary = useMemo(
+    () =>
+      scanCommercialDuplicates({
+        projects: commercialProjects,
+        purchaseOrders,
+        payments,
+        otherCosts,
+        pettyCashEntries,
+        paymentRequests,
+      }),
+    [commercialProjects, purchaseOrders, payments, otherCosts, pettyCashEntries, paymentRequests]
+  );
+
+  const hasMasterCsvLoaded = useMemo(() => {
+    const hasPrj = commercialProjects.some((p) => p.projectCode === 'PRJ-0001');
+    return hasPrj && purchaseOrders.length >= 400;
+  }, [commercialProjects, purchaseOrders.length]);
 
   const vendorOptions = useMemo(() => {
     const s = new Set<string>();
@@ -133,7 +156,27 @@ export const CommercialDashboardView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setMasterImportOpen(true)}
+            onClick={() => setDuplicatesOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+              duplicateSummary.exactExtraCount > 0
+                ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Remove Duplicates
+            {duplicateSummary.exactExtraCount > 0 && (
+              <span className="ml-0.5 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {duplicateSummary.exactExtraCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoLoadMasterCsv(false);
+              setMasterImportOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
           >
             <Upload className="h-3.5 w-3.5" /> CSV Template & Import
@@ -154,6 +197,28 @@ export const CommercialDashboardView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* One-click import banner for attached Master Project Data CSV */}
+      {!hasMasterCsvLoaded && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2.5">
+          <div className="flex items-start gap-2 text-xs text-teal-950">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" />
+            <span>
+              <strong>Master Project Data CSV ready to import:</strong> 48 Projects, 560 POs, 697 Payments, 639 Other Costs, and 34 Petty Cash entries (from 1,980 CSV rows after removing 2 exact duplicates: <code>CREDMILL-PO-00101</code> &amp; <code>CST-0613</code>).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoLoadMasterCsv(true);
+              setMasterImportOpen(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+          >
+            <Upload className="h-3.5 w-3.5" /> Preview & Import Master CSV
+          </button>
+        </div>
+      )}
 
       {/* Disclaimer */}
       <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
@@ -270,7 +335,16 @@ export const CommercialDashboardView: React.FC = () => {
 
       <CommercialMasterImportModal
         open={masterImportOpen}
-        onClose={() => setMasterImportOpen(false)}
+        autoLoadAttached={autoLoadMasterCsv}
+        onClose={() => {
+          setMasterImportOpen(false);
+          setAutoLoadMasterCsv(false);
+        }}
+      />
+
+      <CommercialDuplicatesModal
+        open={duplicatesOpen}
+        onClose={() => setDuplicatesOpen(false)}
       />
     </div>
   );

@@ -21,6 +21,7 @@ import {
 import { formatCurrency, formatDateShort } from '../../utils/formatters';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import {
   exportPaymentRequestsBatchToExcel,
   exportPaymentRequestToExcel,
@@ -29,6 +30,16 @@ import {
   exportPaymentRequestPdf,
   exportPaymentRequestsBatchPdf,
 } from '../../services/commercialPdfService';
+
+type PrSortKey =
+  | 'requestNumber'
+  | 'requestDate'
+  | 'project'
+  | 'vendor'
+  | 'type'
+  | 'requested'
+  | 'status'
+  | 'balanceCheck';
 
 export const PaymentRequestRegisterView: React.FC = () => {
   const {
@@ -54,10 +65,16 @@ export const PaymentRequestRegisterView: React.FC = () => {
     pr: PaymentRequestRecord;
     diffs: Array<{ poNumber: string; savedOutstanding: number; liveOutstanding: number; savedPaid: number; livePaid: number }>;
   } | null>(null);
+  const [sort, setSort] = useState<SortState<PrSortKey> | null>(null);
+
+  const handleSort = (key: PrSortKey) => {
+    const descDefault: PrSortKey[] = ['requestDate', 'requested'];
+    setSort((prev) => toggleSort(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
+  };
 
   const enriched = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return paymentRequests
+    const list = paymentRequests
       .map((pr) => ({
         pr,
         meta: getPaymentRequestDisplayMeta(pr, commercialProjects),
@@ -85,7 +102,31 @@ export const PaymentRequestRegisterView: React.FC = () => {
         }
         return true;
       });
-  }, [paymentRequests, purchaseOrders, payments, search, statusFilter, commercialProjects]);
+
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'requestNumber':
+          return compareSortValues(a.pr.requestNumber, b.pr.requestNumber, sort.dir);
+        case 'requestDate':
+          return compareSortValues(a.pr.requestDate, b.pr.requestDate, sort.dir);
+        case 'project':
+          return compareSortValues(a.meta.projectLabel, b.meta.projectLabel, sort.dir);
+        case 'vendor':
+          return compareSortValues(a.meta.vendorLabel, b.meta.vendorLabel, sort.dir);
+        case 'type':
+          return compareSortValues(a.meta.typeSummary, b.meta.typeSummary, sort.dir);
+        case 'requested':
+          return compareSortValues(a.pr.totalRequestedAmount, b.pr.totalRequestedAmount, sort.dir);
+        case 'status':
+          return compareSortValues(a.pr.status, b.pr.status, sort.dir);
+        case 'balanceCheck':
+          return compareSortValues(a.stale.isStale, b.stale.isStale, sort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [paymentRequests, purchaseOrders, payments, search, statusFilter, commercialProjects, sort]);
 
   const visibleIds = useMemo(() => enriched.map((e) => e.pr.id), [enriched]);
   const allVisibleSelected =
@@ -224,14 +265,14 @@ export const PaymentRequestRegisterView: React.FC = () => {
                   title="Select all visible requests"
                 />
               </th>
-              <th className="px-3 py-2.5">Request No.</th>
-              <th className="px-3 py-2.5">Date</th>
-              <th className="px-3 py-2.5">Project(s)</th>
-              <th className="px-3 py-2.5">Vendor(s)</th>
-              <th className="px-3 py-2.5">Type</th>
-              <th className="px-3 py-2.5 text-right">Requested</th>
-              <th className="px-3 py-2.5">Status (Doc Only)</th>
-              <th className="px-3 py-2.5">Balance Check</th>
+              <SortableTh label="Request No." sortKey="requestNumber" sort={sort} onSort={handleSort} />
+              <SortableTh label="Date" sortKey="requestDate" sort={sort} onSort={handleSort} />
+              <SortableTh label="Project(s)" sortKey="project" sort={sort} onSort={handleSort} />
+              <SortableTh label="Vendor(s)" sortKey="vendor" sort={sort} onSort={handleSort} />
+              <SortableTh label="Type" sortKey="type" sort={sort} onSort={handleSort} />
+              <SortableTh label="Requested" sortKey="requested" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Status (Doc Only)" sortKey="status" sort={sort} onSort={handleSort} />
+              <SortableTh label="Balance Check" sortKey="balanceCheck" sort={sort} onSort={handleSort} />
               <th className="px-3 py-2.5 text-right">Export / Actions</th>
             </tr>
           </thead>

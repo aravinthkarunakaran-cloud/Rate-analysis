@@ -523,8 +523,21 @@ export function buildCommercialMasterImportPlan(
     }
     if (!vendorName) errors.push('Vendor / Payee is required.');
 
+    const rawStatus = String(resolveCell(row, 'status') ?? '').trim();
+    const status =
+      PO_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) || 'Open';
+    if (rawStatus && status.toLowerCase() !== rawStatus.toLowerCase()) {
+      warnings.push(`PO Status "${rawStatus}" defaulted to Open.`);
+    }
+
     const beforeGst = Math.max(0, safeNum(resolveCell(row, 'amount')));
-    if (beforeGst <= 0) errors.push('Amount Before GST must be greater than zero.');
+    if (beforeGst <= 0) {
+      if (status === 'Cancelled') {
+        warnings.push('Cancelled PO imported with ₹0 amount (blank in source).');
+      } else {
+        errors.push('Amount Before GST must be greater than zero.');
+      }
+    }
 
     const rawGstRate = String(resolveCell(row, 'gstRate') ?? '').trim();
     const rawGstAmt = String(resolveCell(row, 'gstAmount') ?? '').trim();
@@ -543,12 +556,6 @@ export function buildCommercialMasterImportPlan(
     const dup = existing.purchaseOrders.find(
       (p) => poNumber && p.poNumber.trim().toLowerCase() === poNumber.toLowerCase()
     );
-    const rawStatus = String(resolveCell(row, 'status') ?? '').trim();
-    const status =
-      PO_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) || 'Open';
-    if (rawStatus && status.toLowerCase() !== rawStatus.toLowerCase()) {
-      warnings.push(`PO Status "${rawStatus}" defaulted to Open.`);
-    }
 
     const record: PurchaseOrder = {
       id: dup && strategy === 'update' ? dup.id : generateUid('po'),

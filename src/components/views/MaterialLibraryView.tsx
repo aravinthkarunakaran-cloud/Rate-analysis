@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowUpDown,
   Columns3,
   Copy,
   Download,
@@ -26,8 +25,9 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ExcelImportModal } from '../ui/ExcelImportModal';
 import { LibraryRateHistoryModal } from '../ui/RevisionHistoryModal';
 import { DuplicateMaterialsModal } from '../ui/DuplicateMaterialsModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort as toggleSortState } from '../ui/SortableTh';
 
-type SortKey = 'materialCode' | 'name' | 'category' | 'unit' | 'baseRate' | 'updatedAt';
+type SortKey = string;
 
 export const MaterialLibraryView: React.FC = () => {
   const {
@@ -59,8 +59,7 @@ export const MaterialLibraryView: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [unitFilter, setUnitFilter] = useState('All');
   const [brandFilter, setBrandFilter] = useState('All');
-  const [sortKey, setSortKey] = useState<SortKey>('materialCode');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sort, setSort] = useState<SortState<SortKey>>({ key: 'materialCode', dir: 'asc' });
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<MaterialRecord | null>(null);
@@ -109,24 +108,32 @@ export const MaterialLibraryView: React.FC = () => {
     });
 
     list.sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      const cmp =
-        typeof av === 'number' && typeof bv === 'number'
-          ? av - bv
-          : String(av).localeCompare(String(bv));
-      return sortDir === 'asc' ? cmp : -cmp;
+      if (sort.key.startsWith('cc:')) {
+        const colId = sort.key.slice(3);
+        const col = matCols.find((c) => c.id === colId);
+        const av = a.customFields?.[colId];
+        const bv = b.customFields?.[colId];
+        if (col && (col.dataType === 'number' || col.dataType === 'currency' || col.dataType === 'percentage')) {
+          return compareSortValues(
+            av === undefined || av === '' ? null : Number(av),
+            bv === undefined || bv === '' ? null : Number(bv),
+            sort.dir
+          );
+        }
+        return compareSortValues(av, bv, sort.dir);
+      }
+      if (sort.key === 'supplier') {
+        return compareSortValues(a.supplier || a.brand || '', b.supplier || b.brand || '', sort.dir);
+      }
+      return compareSortValues((a as unknown as Record<string, unknown>)[sort.key], (b as unknown as Record<string, unknown>)[sort.key], sort.dir);
     });
 
     return list;
-  }, [materials, query, categoryFilter, unitFilter, brandFilter, sortKey, sortDir, matCols]);
+  }, [materials, query, categoryFilter, unitFilter, brandFilter, sort, matCols]);
 
   const toggleSort = (key: SortKey) => {
-    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else {
-      setSortKey(key);
-      setSortDir('asc');
-    }
+    const descDefault = ['baseRate', 'gstPercent', 'updatedAt'];
+    setSort((prev) => toggleSortState(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
   };
 
   const selectedRecords = useMemo(
@@ -337,43 +344,31 @@ export const MaterialLibraryView: React.FC = () => {
                       aria-label="Select all visible materials"
                     />
                   </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('materialCode')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      ID <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold min-w-[240px]">
-                    <button type="button" onClick={() => toggleSort('name')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Material / Specification <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('category')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Category <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('unit')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Unit <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('baseRate')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Base Rate <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">GST %</th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Supplier / Brand</th>
+                  <SortableTh label="ID" sortKey="materialCode" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Material / Specification" sortKey="name" sort={sort} onSort={toggleSort} className="min-w-[240px] py-3 font-semibold" />
+                  <SortableTh label="Category" sortKey="category" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Unit" sortKey="unit" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Base Rate" sortKey="baseRate" sort={sort} onSort={toggleSort} align="right" className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="GST %" sortKey="gstPercent" sort={sort} onSort={toggleSort} align="right" className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Supplier / Brand" sortKey="supplier" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
                   {matCols.map((col) => (
-                    <th key={col.id} className="px-3 py-3 font-semibold whitespace-nowrap">
-                      {col.name}
-                    </th>
+                    <SortableTh
+                      key={col.id}
+                      label={col.name}
+                      sortKey={`cc:${col.id}`}
+                      sort={sort}
+                      onSort={toggleSort}
+                      align={
+                        col.dataType === 'number' ||
+                        col.dataType === 'currency' ||
+                        col.dataType === 'percentage'
+                          ? 'right'
+                          : 'left'
+                      }
+                      className="py-3 font-semibold whitespace-nowrap"
+                    />
                   ))}
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('updatedAt')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Updated <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
+                  <SortableTh label="Updated" sortKey="updatedAt" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
                   <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Actions</th>
                 </tr>
               </thead>

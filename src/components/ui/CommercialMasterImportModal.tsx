@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
   FileSpreadsheet,
   Info,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { Modal } from './Modal';
@@ -18,10 +19,19 @@ import {
   type MasterDuplicateStrategy,
   type MasterRecordType,
 } from '../../services/commercialMasterImportService';
+import {
+  getRecommendedDuplicateDeleteIds,
+  scanCommercialDuplicates,
+} from '../../utils/commercialDuplicates';
+
+export const ATTACHED_MASTER_CSV_URL =
+  '/assets/aistudio/FitOutRate_Master_Project_Data_CSV_04838cc6.csv';
+export const ATTACHED_MASTER_CSV_NAME = 'FitOutRate Master Project Data CSV.csv';
 
 interface CommercialMasterImportModalProps {
   open: boolean;
   onClose: () => void;
+  autoLoadAttached?: boolean;
 }
 
 type PreviewTab = 'all' | MasterRecordType;
@@ -37,6 +47,7 @@ const TYPE_BADGE: Record<MasterRecordType, { label: string; cls: string }> = {
 export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalProps> = ({
   open,
   onClose,
+  autoLoadAttached = false,
 }) => {
   const {
     commercialProjects,
@@ -55,12 +66,41 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
   const [fileName, setFileName] = useState('');
   const [strategy, setStrategy] = useState<MasterDuplicateStrategy>('skip');
+  const [dedupeInFile, setDedupeInFile] = useState(true);
   const [activeTab, setActiveTab] = useState<PreviewTab>('all');
+  const [loadingFile, setLoadingFile] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [progressLabel, setProgressLabel] = useState('');
+
+  const loadAttachedCsv = useCallback(async () => {
+    setLoadingFile(true);
+    try {
+      const res = await fetch(ATTACHED_MASTER_CSV_URL);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const file = new File([blob], ATTACHED_MASTER_CSV_NAME, { type: 'text/csv' });
+      const parsed = await parseCommercialSpreadsheet(file);
+      setFileName(ATTACHED_MASTER_CSV_NAME);
+      setRawRows(parsed.rows);
+      setDedupeInFile(true);
+      setActiveTab('all');
+    } catch {
+      pushToast('Could not load the attached Master Project CSV file.', 'error');
+    } finally {
+      setLoadingFile(false);
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (open && autoLoadAttached && rawRows.length === 0 && !loadingFile) {
+      void loadAttachedCsv();
+    }
+  }, [open, autoLoadAttached, rawRows.length, loadingFile, loadAttachedCsv]);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setLoadingFile(true);
     try {
       const parsed = await parseCommercialSpreadsheet(file);
       setFileName(file.name);
@@ -68,6 +108,8 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
       setActiveTab('all');
     } catch {
       pushToast('Could not read file. Please upload a valid .csv, .xlsx, or .xls file.', 'error');
+    } finally {
+      setLoadingFile(false);
     }
     e.target.value = '';
   };
@@ -95,31 +137,72 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
     strategy,
   ]);
 
-  const counts = useMemo(() => {
+  const prepared = useMemo(() => {
     if (!plan) {
       return {
-        projects: 0,
-        pos: 0,
-        payments: 0,
-        otherCosts: 0,
-        pettyCash: 0,
+        projects: [],
+        pos: [],
+        payments: [],
+        otherCosts: [],
+        pettyCash: [],
+        skippedInFileIds: new Set<string>(),
+        inFileDupCount: 0,
+        inFileDupLabels: [] as string[],
         totalToSave: 0,
       };
     }
-    const projects = extractRecordsToSave(plan.projects, strategy).length;
-    const pos = extractRecordsToSave(plan.pos, strategy).length;
-    const pays = extractRecordsToSave(plan.payments, strategy).length;
-    const costs = extractRecordsToSave(plan.otherCosts, strategy).length;
-    const pcs = extractRecordsToSave(plan.pettyCash, strategy).length;
+
+    const rawProjects = extractRecordsToSave(plan.projects, strategy);
+    const rawPos = extractRecordsToSave(plan.pos, strategy);
+    const rawPays = extractRecordsToSave(plan.payments, strategy);
+    const rawCosts = extractRecordsToSave(plan.otherCosts, strategy);
+    const rawPcs = extractRecordsToSave(plan.pettyCash, strategy);
+
+    const dupScan = scanCommercialDuplicates({
+      projects: rawProjects,
+      purchaseOrders: rawPos,
+      payments: rawPays,
+      otherCosts: rawCosts,
+      pettyCashEntries: rawPcs,
+    });
+    const exactGroups = [
+      ...dupScan.projects,
+      ...dupScan.purchaseOrders,
+      ...dupScan.payments,
+      ...dupScan.otherCosts,
+      ...dupScan.pettyCash,
+    ];
+    const skipIds = getRecommendedDuplicateDeleteIds(exactGroups);
+    const inFileDupLabels: string[] = [];
+    for (const g of exactGroups) {
+      for (const item of g.items) {
+        if (item.id !== g.keepId) {
+          inFileDupLabels.push(`${item.code} (${g.reason})`);
+        }
+      }
+    }
+
+    const filterIfDedupe = <T extends { id: string }>(arr: T[]): T[] =>
+      dedupeInFile && skipIds.size > 0 ? arr.filter((x) => !skipIds.has(x.id)) : arr;
+
+    const projects = filterIfDedupe(rawProjects);
+    const pos = filterIfDedupe(rawPos);
+    const pays = filterIfDedupe(rawPays);
+    const costs = filterIfDedupe(rawCosts);
+    const pcs = filterIfDedupe(rawPcs);
+
     return {
       projects,
       pos,
       payments: pays,
       otherCosts: costs,
       pettyCash: pcs,
-      totalToSave: projects + pos + pays + costs + pcs,
+      skippedInFileIds: skipIds,
+      inFileDupCount: skipIds.size,
+      inFileDupLabels,
+      totalToSave: projects.length + pos.length + pays.length + costs.length + pcs.length,
     };
-  }, [plan, strategy]);
+  }, [plan, strategy, dedupeInFile]);
 
   const previewRows = useMemo(() => {
     if (!plan) return [];
@@ -139,6 +222,7 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
     setRawRows([]);
     setFileName('');
     setActiveTab('all');
+    setProgressLabel('');
   };
 
   const handleClose = () => {
@@ -148,26 +232,39 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
   };
 
   const handleConfirmImport = async () => {
-    if (!plan || counts.totalToSave === 0) {
+    if (!plan || prepared.totalToSave === 0) {
       pushToast('No valid rows ready to import.', 'warning');
       return;
     }
     setImporting(true);
     try {
-      const projectsToSave = extractRecordsToSave(plan.projects, strategy);
-      const posToSave = extractRecordsToSave(plan.pos, strategy);
-      const paymentsToSave = extractRecordsToSave(plan.payments, strategy);
-      const costsToSave = extractRecordsToSave(plan.otherCosts, strategy);
-      const pettyToSave = extractRecordsToSave(plan.pettyCash, strategy);
+      if (prepared.projects.length > 0) {
+        setProgressLabel(`Saving ${prepared.projects.length} projects…`);
+        await bulkImportCommercialProjects(prepared.projects);
+      }
+      if (prepared.pos.length > 0) {
+        setProgressLabel(`Saving ${prepared.pos.length} POs…`);
+        await bulkImportPurchaseOrders(prepared.pos);
+      }
+      if (prepared.payments.length > 0) {
+        setProgressLabel(`Saving ${prepared.payments.length} payments…`);
+        await bulkImportPayments(prepared.payments);
+      }
+      if (prepared.otherCosts.length > 0) {
+        setProgressLabel(`Saving ${prepared.otherCosts.length} other costs…`);
+        await bulkImportOtherCosts(prepared.otherCosts);
+      }
+      if (prepared.pettyCash.length > 0) {
+        setProgressLabel(`Saving ${prepared.pettyCash.length} petty cash rows…`);
+        await bulkImportPettyCashEntries(prepared.pettyCash);
+      }
 
-      if (projectsToSave.length > 0) await bulkImportCommercialProjects(projectsToSave);
-      if (posToSave.length > 0) await bulkImportPurchaseOrders(posToSave);
-      if (paymentsToSave.length > 0) await bulkImportPayments(paymentsToSave);
-      if (costsToSave.length > 0) await bulkImportOtherCosts(costsToSave);
-      if (pettyToSave.length > 0) await bulkImportPettyCashEntries(pettyToSave);
-
+      const skippedMsg =
+        dedupeInFile && prepared.inFileDupCount > 0
+          ? ` Removed ${prepared.inFileDupCount} duplicate row(s).`
+          : '';
       pushToast(
-        `Imported ${projectsToSave.length} Project(s), ${posToSave.length} PO(s), ${paymentsToSave.length} Payment(s), ${costsToSave.length} Other Cost(s), and ${pettyToSave.length} Petty Cash row(s).`
+        `Imported ${prepared.projects.length} Project(s), ${prepared.pos.length} PO(s), ${prepared.payments.length} Payment(s), ${prepared.otherCosts.length} Other Cost(s), and ${prepared.pettyCash.length} Petty Cash row(s).${skippedMsg}`
       );
       resetState();
       onClose();
@@ -175,6 +272,7 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
       pushToast('Import failed while saving records. Please try again.', 'error');
     } finally {
       setImporting(false);
+      setProgressLabel('');
     }
   };
 
@@ -186,11 +284,16 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
       subtitle="Upload one spreadsheet to populate Project Register, PO Register, Payment Register, Other Project Costs, and Petty Cash Ledger together."
       maxWidth="max-w-5xl"
       footer={
-        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-[11px] text-slate-500">
             {plan ? (
               <>
-                Ready to save <strong>{counts.totalToSave}</strong> row(s) across registers
+                Ready to save <strong>{prepared.totalToSave}</strong> row(s) across registers
+                {dedupeInFile && prepared.inFileDupCount > 0 && (
+                  <span className="ml-2 font-medium text-teal-700">
+                    ({prepared.inFileDupCount} exact duplicate{prepared.inFileDupCount === 1 ? '' : 's'} removed)
+                  </span>
+                )}
                 {plan.totalErrors > 0 && (
                   <span className="ml-2 font-medium text-red-700">
                     ({plan.totalErrors} row error{plan.totalErrors === 1 ? '' : 's'} will be skipped)
@@ -198,12 +301,13 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                 )}
               </>
             ) : (
-              'Download a template, fill it in Excel or Google Sheets, then upload it above.'
+              'Download a template, fill it in Excel or Google Sheets, or load the attached Master CSV above.'
             )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={importing}
               onClick={handleClose}
               className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
@@ -211,23 +315,23 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
             </button>
             <button
               type="button"
-              disabled={importing || !plan || counts.totalToSave === 0}
+              disabled={importing || loadingFile || !plan || prepared.totalToSave === 0}
               onClick={handleConfirmImport}
               className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              {importing ? 'Importing…' : `Import All (${counts.totalToSave})`}
+              {importing ? progressLabel || 'Importing…' : `Import All (${prepared.totalToSave})`}
             </button>
           </div>
         </div>
       }
     >
       <div className="space-y-4">
-        {/* Step 1: Download Template */}
+        {/* Step 1: Download Template / Load Attached Master CSV */}
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-bold text-slate-900">1. Download Unified Template</div>
+              <div className="text-xs font-bold text-slate-900">1. Download Template or Load Attached CSV</div>
               <div className="mt-0.5 text-[11px] text-slate-600">
                 Includes all columns for <strong>PROJECT</strong>, <strong>PO</strong>, <strong>PAYMENT</strong>, <strong>OTHER COST</strong>, and <strong>PETTY CASH</strong>.
               </div>
@@ -235,10 +339,19 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={loadingFile || importing}
+                onClick={loadAttachedCsv}
+                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {loadingFile ? 'Loading CSV…' : 'Load Attached Master CSV'}
+              </button>
+              <button
+                type="button"
                 onClick={() => downloadCommercialMasterCsvTemplate(true)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50"
               >
-                <Download className="h-3.5 w-3.5" /> CSV Template (with Samples)
+                <Download className="h-3.5 w-3.5" /> CSV Template
               </button>
               <button
                 type="button"
@@ -252,7 +365,7 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                 onClick={() => downloadCommercialMasterExcelTemplate(true)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> Excel Template + Guide
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Excel Template
               </button>
             </div>
           </div>
@@ -260,20 +373,22 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
             <span>
               Rows are linked automatically in order: <strong>Projects → POs → Payments → Other Costs → Petty Cash</strong>.
-              Use the same <strong>Project Code</strong> to link POs/payments/costs to new projects inside the same CSV, and the same <strong>Paid By / Holder</strong> name to match Petty Cash balances with Other Project Costs.
+              Cancelled POs with blank amounts import cleanly at ₹0. Use <strong>Paid By / Holder</strong> names to match Petty Cash balances with Other Project Costs.
             </span>
           </div>
         </div>
 
         {/* Step 2: Upload Filled CSV/Excel */}
-        <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-white px-4 py-6 text-center transition-colors hover:border-teal-600 hover:bg-teal-50/20">
-          <Upload className="mb-2 h-6 w-6 text-teal-700" />
+        <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-white px-4 py-5 text-center transition-colors hover:border-teal-600 hover:bg-teal-50/20">
+          <Upload className="mb-1.5 h-5 w-5 text-teal-700" />
           <span className="text-xs font-semibold text-slate-800">
-            {fileName
-              ? `Loaded: ${fileName} (${rawRows.length} data row${rawRows.length === 1 ? '' : 's'}) — click to replace`
-              : '2. Upload filled CSV (.csv) or Excel (.xlsx / .xls)'}
+            {loadingFile
+              ? 'Reading spreadsheet…'
+              : fileName
+                ? `Loaded: ${fileName} (${rawRows.length} data row${rawRows.length === 1 ? '' : 's'}) — click to replace`
+                : '2. Or upload another filled CSV (.csv) or Excel (.xlsx / .xls)'}
           </span>
-          <span className="mt-1 text-[11px] text-slate-400">
+          <span className="mt-0.5 text-[11px] text-slate-400">
             Record Type values: PROJECT, PO, PAYMENT, OTHER COST, PETTY CASH
           </span>
           <input
@@ -290,11 +405,11 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
             {/* Summary Strip */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
               {[
-                { label: 'Projects', count: counts.projects, total: plan.projects.length, cls: 'text-teal-800 bg-teal-50 border-teal-200' },
-                { label: 'POs', count: counts.pos, total: plan.pos.length, cls: 'text-sky-800 bg-sky-50 border-sky-200' },
-                { label: 'Payments', count: counts.payments, total: plan.payments.length, cls: 'text-emerald-800 bg-emerald-50 border-emerald-200' },
-                { label: 'Other Costs', count: counts.otherCosts, total: plan.otherCosts.length, cls: 'text-amber-800 bg-amber-50 border-amber-200' },
-                { label: 'Petty Cash', count: counts.pettyCash, total: plan.pettyCash.length, cls: 'text-indigo-800 bg-indigo-50 border-indigo-200' },
+                { label: 'Projects', count: prepared.projects.length, total: plan.projects.length, cls: 'text-teal-800 bg-teal-50 border-teal-200' },
+                { label: 'POs', count: prepared.pos.length, total: plan.pos.length, cls: 'text-sky-800 bg-sky-50 border-sky-200' },
+                { label: 'Payments', count: prepared.payments.length, total: plan.payments.length, cls: 'text-emerald-800 bg-emerald-50 border-emerald-200' },
+                { label: 'Other Costs', count: prepared.otherCosts.length, total: plan.otherCosts.length, cls: 'text-amber-800 bg-amber-50 border-amber-200' },
+                { label: 'Petty Cash', count: prepared.pettyCash.length, total: plan.pettyCash.length, cls: 'text-indigo-800 bg-indigo-50 border-indigo-200' },
                 { label: 'Errors', count: plan.totalErrors, total: plan.totalRows, cls: plan.totalErrors > 0 ? 'text-red-800 bg-red-50 border-red-200' : 'text-slate-600 bg-slate-50 border-slate-200' },
               ].map((s) => (
                 <div key={s.label} className={`rounded-md border px-2.5 py-2 ${s.cls}`}>
@@ -308,6 +423,30 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                 </div>
               ))}
             </div>
+
+            {prepared.inFileDupCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                <div className="min-w-0">
+                  <strong className="inline-flex items-center gap-1">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {prepared.inFileDupCount} exact duplicate{prepared.inFileDupCount === 1 ? '' : 's'} detected inside this file:
+                  </strong>{' '}
+                  <span className="text-amber-800">
+                    {prepared.inFileDupLabels.slice(0, 4).join(' · ')}
+                    {prepared.inFileDupLabels.length > 4 ? ` (+${prepared.inFileDupLabels.length - 4} more)` : ''}
+                  </span>
+                </div>
+                <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 font-semibold text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={dedupeInFile}
+                    onChange={(e) => setDedupeInFile(e.target.checked)}
+                    className="accent-teal-700"
+                  />
+                  Auto-remove duplicates
+                </label>
+              </div>
+            )}
 
             {/* Filter tabs + Duplicate strategy */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
@@ -335,13 +474,13 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                 ))}
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-600">If duplicate:</span>
+                <span className="text-[11px] text-slate-600">If already in app:</span>
                 <select
                   value={strategy}
                   onChange={(e) => setStrategy(e.target.value as MasterDuplicateStrategy)}
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
                 >
-                  <option value="skip">Skip duplicate</option>
+                  <option value="skip">Skip existing</option>
                   <option value="update">Update existing</option>
                   <option value="import_new">Import as new</option>
                 </select>
@@ -384,10 +523,21 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                   ) : (
                     previewRows.slice(0, 120).map((r) => {
                       const badge = TYPE_BADGE[r.recordType];
+                      const recId = (r.record as { id?: string }).id || '';
+                      const isInFileDup = dedupeInFile && prepared.skippedInFileIds.has(recId);
                       return (
-                        <tr key={`${r.recordType}-${r.rowNumber}`} className={r.errors.length > 0 ? 'bg-red-50/40' : ''}>
+                        <tr
+                          key={`${r.recordType}-${r.rowNumber}`}
+                          className={
+                            r.errors.length > 0
+                              ? 'bg-red-50/40'
+                              : isInFileDup
+                                ? 'bg-amber-50/50'
+                                : ''
+                          }
+                        >
                           <td className="px-2.5 py-1.5 tabular-nums text-slate-500">{r.rowNumber}</td>
-                          <td className="px-2.5 py-1.5 whitespace-nowrap">
+                          <td className="whitespace-nowrap px-2.5 py-1.5">
                             <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${badge.cls}`}>
                               {badge.label}
                             </span>
@@ -396,9 +546,13 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                           <td className="px-2.5 py-1.5">
                             {r.errors.length > 0 ? (
                               <span className="text-red-700">{r.errors.join(' ')}</span>
+                            ) : isInFileDup ? (
+                              <span className="font-medium text-amber-800">
+                                Duplicate in file (will remove)
+                              </span>
                             ) : r.isDuplicate ? (
                               <span className="text-amber-700">
-                                Duplicate ({strategy === 'skip' ? 'will skip' : strategy === 'update' ? 'will update' : 'import as new'})
+                                Already exists ({strategy === 'skip' ? 'will skip' : strategy === 'update' ? 'will update' : 'import as new'})
                               </span>
                             ) : r.warnings.length > 0 ? (
                               <span className="text-amber-700">{r.warnings.join(' ')}</span>
@@ -413,6 +567,11 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
                 </tbody>
               </table>
             </div>
+            {previewRows.length > 120 && (
+              <div className="text-right text-[10.5px] text-slate-400">
+                Showing first 120 of {previewRows.length} rows in preview (all valid rows will be imported).
+              </div>
+            )}
           </div>
         )}
       </div>

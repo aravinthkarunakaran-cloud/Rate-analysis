@@ -348,20 +348,24 @@ interface AppContextValue {
   // Project Commercial Tracker CRUD
   saveCommercialProject: (record: CommercialProject, silent?: boolean) => Promise<CommercialProject>;
   deleteCommercialProject: (id: string) => Promise<void>;
+  deleteCommercialProjectsBulk: (ids: string[]) => Promise<void>;
   bulkImportCommercialProjects: (records: CommercialProject[]) => Promise<void>;
 
   savePurchaseOrder: (record: PurchaseOrder, silent?: boolean) => Promise<PurchaseOrder>;
   duplicatePurchaseOrder: (id: string) => Promise<PurchaseOrder | null>;
   deletePurchaseOrder: (id: string) => Promise<void>;
+  deletePurchaseOrdersBulk: (ids: string[]) => Promise<void>;
   bulkImportPurchaseOrders: (records: PurchaseOrder[]) => Promise<void>;
 
   savePayment: (record: PaymentRecord, silent?: boolean) => Promise<PaymentRecord>;
   reversePayment: (id: string, reason?: string) => Promise<PaymentRecord | null>;
   deletePayment: (id: string) => Promise<void>;
+  deletePaymentsBulk: (ids: string[], opts?: { allowPostedDuplicates?: boolean }) => Promise<void>;
   bulkImportPayments: (records: PaymentRecord[]) => Promise<void>;
 
   saveOtherCost: (record: OtherProjectCost, silent?: boolean) => Promise<OtherProjectCost>;
   deleteOtherCost: (id: string) => Promise<void>;
+  deleteOtherCostsBulk: (ids: string[]) => Promise<void>;
   bulkImportOtherCosts: (records: OtherProjectCost[]) => Promise<void>;
 
   savePaymentRequest: (record: PaymentRequestRecord, silent?: boolean) => Promise<PaymentRequestRecord>;
@@ -371,6 +375,7 @@ interface AppContextValue {
 
   savePettyCashEntry: (record: PettyCashEntry, silent?: boolean) => Promise<PettyCashEntry>;
   deletePettyCashEntry: (id: string) => Promise<void>;
+  deletePettyCashEntriesBulk: (ids: string[]) => Promise<void>;
   bulkImportPettyCashEntries: (records: PettyCashEntry[]) => Promise<void>;
 
   // Custom Columns
@@ -438,6 +443,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const wsMetaRef = useRef<WorkspaceMeta | null>(null);
   wsMetaRef.current = workspaceMeta;
   const activeWsIdRef = useRef<string | null>(null);
+  const bulkSyncDepthRef = useRef(0);
   activeWsIdRef.current = workspaceMeta?.workspaceId ?? cloudUser?.uid ?? null;
 
   const initialHash = parseHashRoute();
@@ -1013,7 +1019,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onCommercialProjects: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstProj;
             gotFirstProj = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.commercialProjects.length === 0) {
@@ -1025,7 +1031,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPurchaseOrders: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPo;
             gotFirstPo = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.purchaseOrders.length === 0) {
@@ -1037,7 +1043,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPayments: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPay;
             gotFirstPay = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.payments.length === 0) {
@@ -1049,7 +1055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onOtherCosts: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstOc;
             gotFirstOc = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.otherCosts.length === 0) {
@@ -1061,7 +1067,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPaymentRequests: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPr;
             gotFirstPr = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.paymentRequests.length === 0) {
@@ -1073,7 +1079,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPettyCashEntries: (items) => {
-            if (cancelled) return;
+            if (cancelled || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPc;
             gotFirstPc = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.pettyCashEntries.length === 0) {
@@ -2433,19 +2439,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (records: CommercialProject[]) => {
       if (records.length === 0) return;
       setSaveStatus('saving');
-      await storageRepository.saveCommercialProjectsBulk(records);
-      const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) {
-        await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.saveCommercialProjectsBulk(records);
+        setCommercialProjects((prev) => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        });
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, records);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Projects saved locally, but cloud sync failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
-      setCommercialProjects((prev) => {
-        const map = new Map(prev.map((x) => [x.id, x]));
-        records.forEach((r) => map.set(r.id, r));
-        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      });
-      markSaved();
     },
-    [cloudUser, markSaved]
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deleteCommercialProjectsBulk = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setSaveStatus('saving');
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.deleteCommercialProjectsBulk(ids);
+        setCommercialProjects((prev) => prev.filter((x) => !idSet.has(x.id)));
+        setActiveProjectId((prev) => (prev && idSet.has(prev) ? null : prev));
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deleteCommercialProjectsBulk(wsId, ids);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Deleted locally, but cloud delete failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
+      }
+    },
+    [cloudUser, markSaved, pushToast]
   );
 
   const savePurchaseOrder = useCallback(
@@ -2493,7 +2532,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const copy: PurchaseOrder = {
         ...target,
         id: generateUid('po'),
-        poNumber: generateSequentialCode(purchaseOrders.map((p) => p.poNumber), 'PO'),
+        poNumber: `${target.poNumber}-COPY`,
         poDate: todayIsoDate(),
         status: 'Open',
         createdAt: timestamp,
@@ -2523,27 +2562,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (records: PurchaseOrder[]) => {
       if (records.length === 0) return;
       setSaveStatus('saving');
-      const normalized = records.map((r) => {
-        const v = calculatePoValues({
-          valueBeforeGst: r.valueBeforeGst,
-          gstRate: r.gstRate,
-          adjustmentAmount: r.adjustmentAmount,
+      bulkSyncDepthRef.current += 1;
+      try {
+        const normalized = records.map((r) => {
+          const v = calculatePoValues({
+            valueBeforeGst: r.valueBeforeGst,
+            gstRate: r.gstRate,
+            adjustmentAmount: r.adjustmentAmount,
+          });
+          return { ...r, ...v };
         });
-        return { ...r, ...v };
-      });
-      await storageRepository.savePurchaseOrdersBulk(normalized);
-      const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) {
-        await firestoreRepository.savePurchaseOrdersBulk(wsId, cloudUser.uid, normalized).catch(() => {});
+        await storageRepository.savePurchaseOrdersBulk(normalized);
+        setPurchaseOrders((prev) => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          normalized.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        });
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.savePurchaseOrdersBulk(wsId, cloudUser.uid, normalized);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Purchase orders saved locally, but cloud sync failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
-      setPurchaseOrders((prev) => {
-        const map = new Map(prev.map((x) => [x.id, x]));
-        normalized.forEach((r) => map.set(r.id, r));
-        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      });
-      markSaved();
     },
-    [cloudUser, markSaved]
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deletePurchaseOrdersBulk = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setSaveStatus('saving');
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.deletePurchaseOrdersBulk(ids);
+        setPurchaseOrders((prev) => prev.filter((x) => !idSet.has(x.id)));
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deletePurchaseOrdersBulk(wsId, ids);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Deleted locally, but cloud delete failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
+      }
+    },
+    [cloudUser, markSaved, pushToast]
   );
 
   const savePayment = useCallback(
@@ -2645,19 +2716,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (records: PaymentRecord[]) => {
       if (records.length === 0) return;
       setSaveStatus('saving');
-      await storageRepository.savePaymentsBulk(records);
-      const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) {
-        await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.savePaymentsBulk(records);
+        setPayments((prev) => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        });
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, records);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Payments saved locally, but cloud sync failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
-      setPayments((prev) => {
-        const map = new Map(prev.map((x) => [x.id, x]));
-        records.forEach((r) => map.set(r.id, r));
-        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      });
-      markSaved();
     },
-    [cloudUser, markSaved]
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deletePaymentsBulk = useCallback(
+    async (ids: string[], opts?: { allowPostedDuplicates?: boolean }) => {
+      if (ids.length === 0) return;
+      const allowedIds = opts?.allowPostedDuplicates
+        ? ids
+        : ids.filter((id) => payments.find((p) => p.id === id)?.status !== 'Posted');
+      if (allowedIds.length === 0) return;
+      const idSet = new Set(allowedIds);
+      setSaveStatus('saving');
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.deletePaymentsBulk(allowedIds);
+        setPayments((prev) => prev.filter((x) => !idSet.has(x.id)));
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deletePaymentsBulk(wsId, allowedIds);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Deleted locally, but cloud delete failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
+      }
+    },
+    [payments, cloudUser, markSaved, pushToast]
   );
 
   const saveOtherCost = useCallback(
@@ -2706,19 +2813,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (records: OtherProjectCost[]) => {
       if (records.length === 0) return;
       setSaveStatus('saving');
-      await storageRepository.saveOtherCostsBulk(records);
-      const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) {
-        await firestoreRepository.saveOtherCostsBulk(wsId, cloudUser.uid, records).catch(() => {});
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.saveOtherCostsBulk(records);
+        setOtherCosts((prev) => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        });
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.saveOtherCostsBulk(wsId, cloudUser.uid, records);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Other costs saved locally, but cloud sync failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
-      setOtherCosts((prev) => {
-        const map = new Map(prev.map((x) => [x.id, x]));
-        records.forEach((r) => map.set(r.id, r));
-        return Array.from(map.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      });
-      markSaved();
     },
-    [cloudUser, markSaved]
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deleteOtherCostsBulk = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setSaveStatus('saving');
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.deleteOtherCostsBulk(ids);
+        setOtherCosts((prev) => prev.filter((x) => !idSet.has(x.id)));
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deleteOtherCostsBulk(wsId, ids);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Deleted locally, but cloud delete failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
+      }
+    },
+    [cloudUser, markSaved, pushToast]
   );
 
   const savePettyCashEntry = useCallback(
@@ -2772,21 +2911,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (records: PettyCashEntry[]) => {
       if (records.length === 0) return;
       setSaveStatus('saving');
-      await storageRepository.savePettyCashEntriesBulk(records);
-      const wsId = activeWsIdRef.current;
-      if (cloudUser && wsId) {
-        await firestoreRepository.savePettyCashEntriesBulk(wsId, cloudUser.uid, records).catch(() => {});
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.savePettyCashEntriesBulk(records);
+        setPettyCashEntries((prev) => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          records.forEach((r) => map.set(r.id, r));
+          return Array.from(map.values()).sort((a, b) =>
+            (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || '')
+          );
+        });
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.savePettyCashEntriesBulk(wsId, cloudUser.uid, records);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Petty cash saved locally, but cloud sync failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
-      setPettyCashEntries((prev) => {
-        const map = new Map(prev.map((x) => [x.id, x]));
-        records.forEach((r) => map.set(r.id, r));
-        return Array.from(map.values()).sort((a, b) =>
-          (b.entryDate || b.updatedAt || '').localeCompare(a.entryDate || a.updatedAt || '')
-        );
-      });
-      markSaved();
     },
-    [cloudUser, markSaved]
+    [cloudUser, markSaved, pushToast]
+  );
+
+  const deletePettyCashEntriesBulk = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setSaveStatus('saving');
+      bulkSyncDepthRef.current += 1;
+      try {
+        await storageRepository.deletePettyCashEntriesBulk(ids);
+        setPettyCashEntries((prev) => prev.filter((x) => !idSet.has(x.id)));
+        const wsId = activeWsIdRef.current;
+        if (cloudUser && wsId) {
+          await firestoreRepository.deletePettyCashEntriesBulk(wsId, ids);
+        }
+        markSaved();
+      } catch {
+        markSaved();
+        pushToast('Deleted locally, but cloud delete failed. Check connection or quota.', 'warning');
+      } finally {
+        bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
+      }
+    },
+    [cloudUser, markSaved, pushToast]
   );
 
   const savePaymentRequest = useCallback(
@@ -3361,17 +3532,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bulkImportQuotes,
         saveCommercialProject,
         deleteCommercialProject,
+        deleteCommercialProjectsBulk,
         bulkImportCommercialProjects,
         savePurchaseOrder,
         duplicatePurchaseOrder,
         deletePurchaseOrder,
+        deletePurchaseOrdersBulk,
         bulkImportPurchaseOrders,
         savePayment,
         reversePayment,
         deletePayment,
+        deletePaymentsBulk,
         bulkImportPayments,
         saveOtherCost,
         deleteOtherCost,
+        deleteOtherCostsBulk,
         bulkImportOtherCosts,
         savePaymentRequest,
         duplicatePaymentRequest,
@@ -3379,6 +3554,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deletePaymentRequest,
         savePettyCashEntry,
         deletePettyCashEntry,
+        deletePettyCashEntriesBulk,
         bulkImportPettyCashEntries,
         saveCustomColumn,
         deleteCustomColumn,

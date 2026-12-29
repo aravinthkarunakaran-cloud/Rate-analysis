@@ -20,7 +20,18 @@ import { formatCurrency, formatDateShort, generateUid, nowIso, todayIsoDate } fr
 import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPaymentsToExcel } from '../../services/commercialExportService';
+
+type PaymentSortKey =
+  | 'paymentRef'
+  | 'paymentDate'
+  | 'project'
+  | 'vendor'
+  | 'allocations'
+  | 'amount'
+  | 'unallocated'
+  | 'status';
 
 export const PaymentRegisterView: React.FC = () => {
   const {
@@ -44,6 +55,12 @@ export const PaymentRegisterView: React.FC = () => {
   const [editing, setEditing] = useState<PaymentRecord | null>(null);
   const [reverseTarget, setReverseTarget] = useState<PaymentRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PaymentRecord | null>(null);
+  const [sort, setSort] = useState<SortState<PaymentSortKey> | null>(null);
+
+  const handleSort = (key: PaymentSortKey) => {
+    const descDefault: PaymentSortKey[] = ['paymentDate', 'amount', 'unallocated'];
+    setSort((prev) => toggleSort(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
+  };
 
   // Form state
   const [paymentRef, setPaymentRef] = useState('');
@@ -63,7 +80,7 @@ export const PaymentRegisterView: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return payments.filter((p) => {
+    const list = payments.filter((p) => {
       if (projectFilter !== 'All' && p.projectId !== projectFilter) return false;
       if (statusFilter !== 'All' && p.status !== statusFilter) return false;
       if (q) {
@@ -76,7 +93,35 @@ export const PaymentRegisterView: React.FC = () => {
       }
       return true;
     });
-  }, [payments, projectFilter, statusFilter, search, projMap]);
+
+    if (!sort) return list;
+    return [...list].sort((a, b) => {
+      switch (sort.key) {
+        case 'paymentRef':
+          return compareSortValues(a.paymentRef, b.paymentRef, sort.dir);
+        case 'paymentDate':
+          return compareSortValues(a.paymentDate, b.paymentDate, sort.dir);
+        case 'project':
+          return compareSortValues(
+            projMap.get(a.projectId)?.projectName || '',
+            projMap.get(b.projectId)?.projectName || '',
+            sort.dir
+          );
+        case 'vendor':
+          return compareSortValues(a.vendorName, b.vendorName, sort.dir);
+        case 'allocations':
+          return compareSortValues(getPaymentAllocationSum(a), getPaymentAllocationSum(b), sort.dir);
+        case 'amount':
+          return compareSortValues(a.amount, b.amount, sort.dir);
+        case 'unallocated':
+          return compareSortValues(getPaymentUnallocated(a), getPaymentUnallocated(b), sort.dir);
+        case 'status':
+          return compareSortValues(a.status, b.status, sort.dir);
+        default:
+          return 0;
+      }
+    });
+  }, [payments, projectFilter, statusFilter, search, projMap, sort]);
 
   const totalPosted = useMemo(
     () => filtered.filter((p) => p.status === 'Posted').reduce((a, p) => a + p.amount, 0),
@@ -210,14 +255,14 @@ export const PaymentRegisterView: React.FC = () => {
         <table className="w-full min-w-[960px] text-left text-xs">
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
-              <th className="px-3 py-2.5">Payment Ref</th>
-              <th className="px-3 py-2.5">Date</th>
-              <th className="px-3 py-2.5">Project</th>
-              <th className="px-3 py-2.5">Vendor / Payee</th>
-              <th className="px-3 py-2.5">Allocated PO(s)</th>
-              <th className="px-3 py-2.5 text-right">Amount</th>
-              <th className="px-3 py-2.5 text-right">Unallocated</th>
-              <th className="px-3 py-2.5">Status</th>
+              <SortableTh label="Payment Ref" sortKey="paymentRef" sort={sort} onSort={handleSort} />
+              <SortableTh label="Date" sortKey="paymentDate" sort={sort} onSort={handleSort} />
+              <SortableTh label="Project" sortKey="project" sort={sort} onSort={handleSort} />
+              <SortableTh label="Vendor / Payee" sortKey="vendor" sort={sort} onSort={handleSort} />
+              <SortableTh label="Allocated PO(s)" sortKey="allocations" sort={sort} onSort={handleSort} />
+              <SortableTh label="Amount" sortKey="amount" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Unallocated" sortKey="unallocated" sort={sort} onSort={handleSort} align="right" />
+              <SortableTh label="Status" sortKey="status" sort={sort} onSort={handleSort} />
               <th className="px-3 py-2.5 text-right">Actions</th>
             </tr>
           </thead>

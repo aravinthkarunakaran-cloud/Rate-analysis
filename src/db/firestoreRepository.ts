@@ -161,6 +161,38 @@ async function resolveDocMeta(
   return { isCreate: true, ownerId: actorUid };
 }
 
+async function resolveDocMetasChunked(
+  paths: string[],
+  actorUid: string,
+  chunkSize = 40
+): Promise<Array<{ isCreate: boolean; createdAt?: Timestamp; ownerId: string }>> {
+  const results: Array<{ isCreate: boolean; createdAt?: Timestamp; ownerId: string }> = [];
+  for (let i = 0; i < paths.length; i += chunkSize) {
+    const chunk = paths.slice(i, i + chunkSize);
+    const chunkMetas = await Promise.all(chunk.map((p) => resolveDocMeta(p, actorUid)));
+    results.push(...chunkMetas);
+  }
+  return results;
+}
+
+async function deleteCollectionIdsBulk(
+  workspaceId: string,
+  collectionName: string,
+  ids: string[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  const wsPath = `workspaces/${workspaceId}`;
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = writeBatch(db);
+    ids.slice(i, i + 400).forEach((id) => {
+      const sid = safeId(id);
+      batch.delete(doc(db, wsPath, collectionName, sid));
+      docMetaCache.delete(`${wsPath}/${collectionName}/${sid}`);
+    });
+    await batch.commit();
+  }
+}
+
 function buildWorkspacePayload(
   ownerId: string,
   memberIds: string[],
@@ -1216,7 +1248,7 @@ export const firestoreRepository = {
       const pPath = `${wsPath}/commercialProjects`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, pPath), limit(500)),
+          query(collection(db, pPath), limit(1000)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1241,7 +1273,7 @@ export const firestoreRepository = {
       const poPath = `${wsPath}/purchaseOrders`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, poPath), limit(1000)),
+          query(collection(db, poPath), limit(2000)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1266,7 +1298,7 @@ export const firestoreRepository = {
       const payPath = `${wsPath}/payments`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, payPath), limit(1500)),
+          query(collection(db, payPath), limit(2500)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1291,7 +1323,7 @@ export const firestoreRepository = {
       const ocPath = `${wsPath}/otherCosts`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, ocPath), limit(1000)),
+          query(collection(db, ocPath), limit(2000)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1316,7 +1348,7 @@ export const firestoreRepository = {
       const prPath = `${wsPath}/paymentRequests`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, prPath), limit(1000)),
+          query(collection(db, prPath), limit(2000)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1341,7 +1373,7 @@ export const firestoreRepository = {
       const pcPath = `${wsPath}/pettyCashEntries`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, pcPath), limit(1000)),
+          query(collection(db, pcPath), limit(2000)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1859,8 +1891,9 @@ export const firestoreRepository = {
     if (items.length === 0) return;
     const wsPath = `workspaces/${workspaceId}`;
     try {
-      const metas = await Promise.all(
-        items.map((x) => resolveDocMeta(`${wsPath}/commercialProjects/${safeId(x.id)}`, actorUid))
+      const metas = await resolveDocMetasChunked(
+        items.map((x) => `${wsPath}/commercialProjects/${safeId(x.id)}`),
+        actorUid
       );
       for (let i = 0; i < items.length; i += 400) {
         const batch = writeBatch(db);
@@ -1875,6 +1908,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Commercial projects bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -1886,6 +1920,15 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Commercial project delete notice:', error);
+    }
+  },
+
+  async deleteCommercialProjectsBulk(workspaceId: string, ids: string[]): Promise<void> {
+    try {
+      await deleteCollectionIdsBulk(workspaceId, 'commercialProjects', ids);
+    } catch (error) {
+      console.warn('Commercial projects bulk delete notice:', error);
+      throw error;
     }
   },
 
@@ -1910,8 +1953,9 @@ export const firestoreRepository = {
     if (items.length === 0) return;
     const wsPath = `workspaces/${workspaceId}`;
     try {
-      const metas = await Promise.all(
-        items.map((x) => resolveDocMeta(`${wsPath}/purchaseOrders/${safeId(x.id)}`, actorUid))
+      const metas = await resolveDocMetasChunked(
+        items.map((x) => `${wsPath}/purchaseOrders/${safeId(x.id)}`),
+        actorUid
       );
       for (let i = 0; i < items.length; i += 400) {
         const batch = writeBatch(db);
@@ -1926,6 +1970,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Purchase orders bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -1937,6 +1982,15 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Purchase order delete notice:', error);
+    }
+  },
+
+  async deletePurchaseOrdersBulk(workspaceId: string, ids: string[]): Promise<void> {
+    try {
+      await deleteCollectionIdsBulk(workspaceId, 'purchaseOrders', ids);
+    } catch (error) {
+      console.warn('Purchase orders bulk delete notice:', error);
+      throw error;
     }
   },
 
@@ -1961,8 +2015,9 @@ export const firestoreRepository = {
     if (items.length === 0) return;
     const wsPath = `workspaces/${workspaceId}`;
     try {
-      const metas = await Promise.all(
-        items.map((x) => resolveDocMeta(`${wsPath}/payments/${safeId(x.id)}`, actorUid))
+      const metas = await resolveDocMetasChunked(
+        items.map((x) => `${wsPath}/payments/${safeId(x.id)}`),
+        actorUid
       );
       for (let i = 0; i < items.length; i += 400) {
         const batch = writeBatch(db);
@@ -1977,6 +2032,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Payments bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -1988,6 +2044,15 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Payment delete notice:', error);
+    }
+  },
+
+  async deletePaymentsBulk(workspaceId: string, ids: string[]): Promise<void> {
+    try {
+      await deleteCollectionIdsBulk(workspaceId, 'payments', ids);
+    } catch (error) {
+      console.warn('Payments bulk delete notice:', error);
+      throw error;
     }
   },
 
@@ -2012,8 +2077,9 @@ export const firestoreRepository = {
     if (items.length === 0) return;
     const wsPath = `workspaces/${workspaceId}`;
     try {
-      const metas = await Promise.all(
-        items.map((x) => resolveDocMeta(`${wsPath}/otherCosts/${safeId(x.id)}`, actorUid))
+      const metas = await resolveDocMetasChunked(
+        items.map((x) => `${wsPath}/otherCosts/${safeId(x.id)}`),
+        actorUid
       );
       for (let i = 0; i < items.length; i += 400) {
         const batch = writeBatch(db);
@@ -2028,6 +2094,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Other costs bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -2039,6 +2106,15 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Other cost delete notice:', error);
+    }
+  },
+
+  async deleteOtherCostsBulk(workspaceId: string, ids: string[]): Promise<void> {
+    try {
+      await deleteCollectionIdsBulk(workspaceId, 'otherCosts', ids);
+    } catch (error) {
+      console.warn('Other costs bulk delete notice:', error);
+      throw error;
     }
   },
 
@@ -2114,8 +2190,9 @@ export const firestoreRepository = {
     if (items.length === 0) return;
     const wsPath = `workspaces/${workspaceId}`;
     try {
-      const metas = await Promise.all(
-        items.map((x) => resolveDocMeta(`${wsPath}/pettyCashEntries/${safeId(x.id)}`, actorUid))
+      const metas = await resolveDocMetasChunked(
+        items.map((x) => `${wsPath}/pettyCashEntries/${safeId(x.id)}`),
+        actorUid
       );
       for (let i = 0; i < items.length; i += 400) {
         const batch = writeBatch(db);
@@ -2130,6 +2207,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Petty cash bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -2141,6 +2219,15 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Petty cash delete notice:', error);
+    }
+  },
+
+  async deletePettyCashEntriesBulk(workspaceId: string, ids: string[]): Promise<void> {
+    try {
+      await deleteCollectionIdsBulk(workspaceId, 'pettyCashEntries', ids);
+    } catch (error) {
+      console.warn('Petty cash bulk delete notice:', error);
+      throw error;
     }
   },
 

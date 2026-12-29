@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -29,8 +28,17 @@ import { Modal } from '../ui/Modal';
 import { DuplicateRecordsModal } from '../ui/DuplicateRecordsModal';
 import { BulkAnalysisImportModal } from '../ui/BulkAnalysisImportModal';
 import { OutdatedAnalysisEntry, RateUpdatesModal } from '../ui/RateUpdatesModal';
+import { compareSortValues, SortableTh, type SortState, toggleSort as toggleSortState } from '../ui/SortableTh';
 
-type SortKey = 'analysisCode' | 'itemDescription' | 'projectName' | 'finalRate' | 'updatedAt';
+type SortKey =
+  | 'analysisCode'
+  | 'itemDescription'
+  | 'projectName'
+  | 'unit'
+  | 'finalRate'
+  | 'revisionNumber'
+  | 'status'
+  | 'updatedAt';
 
 const PAGE_SIZE = 10;
 
@@ -57,8 +65,7 @@ export const MasterRegisterView: React.FC = () => {
   const [staleOnly, setStaleOnly] = useState(false);
   const [minRate, setMinRate] = useState('');
   const [maxRate, setMaxRate] = useState('');
-  const [sortKey, setSortKey] = useState<SortKey>('updatedAt');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [sort, setSort] = useState<SortState<SortKey>>({ key: 'updatedAt', dir: 'desc' });
   const [page, setPage] = useState(1);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -140,25 +147,25 @@ export const MasterRegisterView: React.FC = () => {
     });
 
     list.sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === 'finalRate') cmp = a.calc.finalUnitRate - b.calc.finalUnitRate;
-      else cmp = String(a.record[sortKey]).localeCompare(String(b.record[sortKey]));
-      return sortDir === 'asc' ? cmp : -cmp;
+      if (sort.key === 'finalRate') {
+        return compareSortValues(a.calc.finalUnitRate, b.calc.finalUnitRate, sort.dir);
+      }
+      if (sort.key === 'revisionNumber') {
+        return compareSortValues(a.record.revisionNumber, b.record.revisionNumber, sort.dir);
+      }
+      return compareSortValues(a.record[sort.key], b.record[sort.key], sort.dir);
     });
 
     return list;
-  }, [enriched, staleOnly, query, projectFilter, statusFilter, unitFilter, minRate, maxRate, sortKey, sortDir]);
+  }, [enriched, staleOnly, query, projectFilter, statusFilter, unitFilter, minRate, maxRate, sort]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageItems = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const toggleSort = (key: SortKey) => {
-    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else {
-      setSortKey(key);
-      setSortDir('asc');
-    }
+    const descDefault: SortKey[] = ['finalRate', 'updatedAt', 'revisionNumber'];
+    setSort((prev) => toggleSortState(prev, key, descDefault.includes(key) ? 'desc' : 'asc'));
   };
 
   const toggleSelect = (id: string) => {
@@ -495,34 +502,14 @@ export const MasterRegisterView: React.FC = () => {
                       aria-label="Select all on page"
                     />
                   </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('analysisCode')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      ID <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="min-w-[260px] px-3 py-3 font-semibold">
-                    <button type="button" onClick={() => toggleSort('itemDescription')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Item Description / Specification <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('projectName')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Project <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Unit</th>
-                  <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('finalRate')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Final Rate <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Rev</th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Status</th>
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    <button type="button" onClick={() => toggleSort('updatedAt')} className="inline-flex items-center gap-1 hover:text-slate-900">
-                      Updated <ArrowUpDown className="h-3 w-3" />
-                    </button>
-                  </th>
+                  <SortableTh label="ID" sortKey="analysisCode" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Item Description / Specification" sortKey="itemDescription" sort={sort} onSort={toggleSort} className="min-w-[260px] py-3 font-semibold" />
+                  <SortableTh label="Project" sortKey="projectName" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Unit" sortKey="unit" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Final Rate" sortKey="finalRate" sort={sort} onSort={toggleSort} align="right" className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Rev" sortKey="revisionNumber" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Status" sortKey="status" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
+                  <SortableTh label="Updated" sortKey="updatedAt" sort={sort} onSort={toggleSort} className="py-3 font-semibold whitespace-nowrap" />
                   <th className="px-3 py-3 text-right font-semibold whitespace-nowrap">Actions</th>
                 </tr>
               </thead>

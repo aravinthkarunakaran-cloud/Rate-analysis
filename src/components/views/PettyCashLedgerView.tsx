@@ -40,9 +40,14 @@ import {
 } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPettyCashToExcel } from '../../services/commercialExportService';
 
 type LedgerTab = 'statement' | 'entries' | 'costs';
+type HolderSortKey = 'holderName' | 'cashReceived' | 'cashReturned' | 'adjustments' | 'spentFromOtherCosts' | 'balance' | 'activity';
+type StatementSortKey = 'date' | 'ref' | 'holderName' | 'typeLabel' | 'description' | 'project' | 'inflow' | 'outflow' | 'runningBalance';
+type EntrySortKey = 'entryRef' | 'entryDate' | 'holderName' | 'entryType' | 'method' | 'project' | 'description' | 'amount';
+type MappedCostSortKey = 'costRef' | 'costDate' | 'paidBy' | 'project' | 'category' | 'description' | 'amountBeforeGst' | 'totalAmount' | 'deducted';
 
 export const PettyCashLedgerView: React.FC = () => {
   const {
@@ -65,6 +70,27 @@ export const PettyCashLedgerView: React.FC = () => {
   const [costBasis, setCostBasis] = useState<GstCostBasis>('incl_gst');
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<LedgerTab>('statement');
+  const [holderSort, setHolderSort] = useState<SortState<HolderSortKey> | null>(null);
+  const [statementSort, setStatementSort] = useState<SortState<StatementSortKey> | null>(null);
+  const [entrySort, setEntrySort] = useState<SortState<EntrySortKey> | null>(null);
+  const [costSort, setCostSort] = useState<SortState<MappedCostSortKey> | null>(null);
+
+  const handleHolderSort = (key: HolderSortKey) => {
+    const desc: HolderSortKey[] = ['cashReceived', 'cashReturned', 'adjustments', 'spentFromOtherCosts', 'balance', 'activity'];
+    setHolderSort((prev) => toggleSort(prev, key, desc.includes(key) ? 'desc' : 'asc'));
+  };
+  const handleStatementSort = (key: StatementSortKey) => {
+    const desc: StatementSortKey[] = ['date', 'inflow', 'outflow', 'runningBalance'];
+    setStatementSort((prev) => toggleSort(prev, key, desc.includes(key) ? 'desc' : 'asc'));
+  };
+  const handleEntrySort = (key: EntrySortKey) => {
+    const desc: EntrySortKey[] = ['entryDate', 'amount'];
+    setEntrySort((prev) => toggleSort(prev, key, desc.includes(key) ? 'desc' : 'asc'));
+  };
+  const handleCostSort = (key: MappedCostSortKey) => {
+    const desc: MappedCostSortKey[] = ['costDate', 'amountBeforeGst', 'totalAmount', 'deducted'];
+    setCostSort((prev) => toggleSort(prev, key, desc.includes(key) ? 'desc' : 'asc'));
+  };
 
   // Entry modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -113,6 +139,16 @@ export const PettyCashLedgerView: React.FC = () => {
     [portfolio.holders, selectedHolderKey]
   );
 
+  const sortedHolders = useMemo(() => {
+    if (!holderSort) return portfolio.holders;
+    return [...portfolio.holders].sort((a, b) => {
+      if (holderSort.key === 'activity') {
+        return compareSortValues(a.entryCount + a.costCount, b.entryCount + b.costCount, holderSort.dir);
+      }
+      return compareSortValues(a[holderSort.key], b[holderSort.key], holderSort.dir);
+    });
+  }, [portfolio.holders, holderSort]);
+
   const statementRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows = buildPettyCashStatement(pettyCashEntries, otherCosts, {
@@ -120,20 +156,32 @@ export const PettyCashLedgerView: React.FC = () => {
       projectId: projectFilter,
       costBasis,
     });
-    if (!q) return rows;
-    return rows.filter(
-      (r) =>
-        r.ref.toLowerCase().includes(q) ||
-        r.holderName.toLowerCase().includes(q) ||
-        r.description.toLowerCase().includes(q) ||
-        r.referenceRef.toLowerCase().includes(q) ||
-        r.typeLabel.toLowerCase().includes(q)
-    );
-  }, [pettyCashEntries, otherCosts, selectedHolder, projectFilter, costBasis, search]);
+    const list = !q
+      ? rows
+      : rows.filter(
+          (r) =>
+            r.ref.toLowerCase().includes(q) ||
+            r.holderName.toLowerCase().includes(q) ||
+            r.description.toLowerCase().includes(q) ||
+            r.referenceRef.toLowerCase().includes(q) ||
+            r.typeLabel.toLowerCase().includes(q)
+        );
+    if (!statementSort) return list;
+    return [...list].sort((a, b) => {
+      if (statementSort.key === 'project') {
+        return compareSortValues(
+          a.projectId ? projMap.get(a.projectId)?.projectName || '' : 'General',
+          b.projectId ? projMap.get(b.projectId)?.projectName || '' : 'General',
+          statementSort.dir
+        );
+      }
+      return compareSortValues(a[statementSort.key], b[statementSort.key], statementSort.dir);
+    });
+  }, [pettyCashEntries, otherCosts, selectedHolder, projectFilter, costBasis, search, statementSort, projMap]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return pettyCashEntries.filter((e) => {
+    const list = pettyCashEntries.filter((e) => {
       if (projectFilter !== 'All' && e.projectId !== projectFilter) return false;
       if (selectedHolderKey && normalizePersonKey(e.holderName) !== selectedHolderKey) return false;
       if (q) {
@@ -147,11 +195,26 @@ export const PettyCashLedgerView: React.FC = () => {
       }
       return true;
     });
-  }, [pettyCashEntries, projectFilter, selectedHolderKey, search]);
+    if (!entrySort) return list;
+    return [...list].sort((a, b) => {
+      switch (entrySort.key) {
+        case 'project':
+          return compareSortValues(
+            a.projectId ? projMap.get(a.projectId)?.projectName || '' : 'General',
+            b.projectId ? projMap.get(b.projectId)?.projectName || '' : 'General',
+            entrySort.dir
+          );
+        case 'amount':
+          return compareSortValues(getPettyCashEntryDelta(a), getPettyCashEntryDelta(b), entrySort.dir);
+        default:
+          return compareSortValues(a[entrySort.key], b[entrySort.key], entrySort.dir);
+      }
+    });
+  }, [pettyCashEntries, projectFilter, selectedHolderKey, search, entrySort, projMap]);
 
   const filteredMappedCosts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return otherCosts.filter((c) => {
+    const list = otherCosts.filter((c) => {
       if (projectFilter !== 'All' && c.projectId !== projectFilter) return false;
       const pk = normalizePersonKey(c.paidBy);
       if (!pk) return false;
@@ -167,7 +230,28 @@ export const PettyCashLedgerView: React.FC = () => {
       }
       return true;
     });
-  }, [otherCosts, projectFilter, selectedHolderKey, search]);
+    if (!costSort) return list;
+    return [...list].sort((a, b) => {
+      switch (costSort.key) {
+        case 'project':
+          return compareSortValues(
+            projMap.get(a.projectId)?.projectName || '',
+            projMap.get(b.projectId)?.projectName || '',
+            costSort.dir
+          );
+        case 'paidBy':
+          return compareSortValues(a.paidBy || '', b.paidBy || '', costSort.dir);
+        case 'deducted':
+          return compareSortValues(
+            getOtherCostApplicableAmount(a, costBasis),
+            getOtherCostApplicableAmount(b, costBasis),
+            costSort.dir
+          );
+        default:
+          return compareSortValues(a[costSort.key], b[costSort.key], costSort.dir);
+      }
+    });
+  }, [otherCosts, projectFilter, selectedHolderKey, search, costSort, projMap, costBasis]);
 
   const openCreate = (presetHolder?: string, presetType: PettyCashEntryType = 'Received') => {
     setEditing(null);
@@ -460,18 +544,18 @@ export const PettyCashLedgerView: React.FC = () => {
         <table className="w-full min-w-[820px] text-left text-xs">
           <thead className="bg-slate-50 text-[11px] text-slate-600">
             <tr>
-              <th className="px-4 py-2.5">Name (Paid By)</th>
-              <th className="px-3 py-2.5 text-right">Cash Received</th>
-              <th className="px-3 py-2.5 text-right">Cash Returned</th>
-              <th className="px-3 py-2.5 text-right">Adjustments</th>
-              <th className="px-3 py-2.5 text-right">Spent (Other Costs)</th>
-              <th className="px-3 py-2.5 text-right">Closing Balance</th>
-              <th className="px-3 py-2.5 text-center">Activity</th>
+              <SortableTh label="Name (Paid By)" sortKey="holderName" sort={holderSort} onSort={handleHolderSort} className="px-4" />
+              <SortableTh label="Cash Received" sortKey="cashReceived" sort={holderSort} onSort={handleHolderSort} align="right" />
+              <SortableTh label="Cash Returned" sortKey="cashReturned" sort={holderSort} onSort={handleHolderSort} align="right" />
+              <SortableTh label="Adjustments" sortKey="adjustments" sort={holderSort} onSort={handleHolderSort} align="right" />
+              <SortableTh label="Spent (Other Costs)" sortKey="spentFromOtherCosts" sort={holderSort} onSort={handleHolderSort} align="right" />
+              <SortableTh label="Closing Balance" sortKey="balance" sort={holderSort} onSort={handleHolderSort} align="right" />
+              <SortableTh label="Activity" sortKey="activity" sort={holderSort} onSort={handleHolderSort} align="center" />
               <th className="px-4 py-2.5 text-right">Quick Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
-            {portfolio.holders.length === 0 ? (
+            {sortedHolders.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
                   No petty cash entries or mapped Other Project Costs yet. Click{' '}
@@ -479,7 +563,7 @@ export const PettyCashLedgerView: React.FC = () => {
                 </td>
               </tr>
             ) : (
-              portfolio.holders.map((h) => {
+              sortedHolders.map((h) => {
                 const isSelected = selectedHolderKey === h.holderKey;
                 const isNeg = h.balance < -0.01;
                 return (
@@ -605,15 +689,15 @@ export const PettyCashLedgerView: React.FC = () => {
             <table className="w-full min-w-[920px] text-left text-xs">
               <thead className="bg-slate-50 text-[11px] text-slate-600">
                 <tr>
-                  <th className="px-3 py-2.5">Date</th>
-                  <th className="px-3 py-2.5">Ref</th>
-                  <th className="px-3 py-2.5">Name</th>
-                  <th className="px-3 py-2.5">Source / Type</th>
-                  <th className="px-3 py-2.5">Description</th>
-                  <th className="px-3 py-2.5">Project</th>
-                  <th className="px-3 py-2.5 text-right">Cash In (+)</th>
-                  <th className="px-3 py-2.5 text-right">Cash Out (−)</th>
-                  <th className="px-3 py-2.5 text-right">Running Bal</th>
+                  <SortableTh label="Date" sortKey="date" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Ref" sortKey="ref" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Name" sortKey="holderName" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Source / Type" sortKey="typeLabel" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Description" sortKey="description" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Project" sortKey="project" sort={statementSort} onSort={handleStatementSort} />
+                  <SortableTh label="Cash In (+)" sortKey="inflow" sort={statementSort} onSort={handleStatementSort} align="right" />
+                  <SortableTh label="Cash Out (−)" sortKey="outflow" sort={statementSort} onSort={handleStatementSort} align="right" />
+                  <SortableTh label="Running Bal" sortKey="runningBalance" sort={statementSort} onSort={handleStatementSort} align="right" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -679,14 +763,14 @@ export const PettyCashLedgerView: React.FC = () => {
             <table className="w-full min-w-[880px] text-left text-xs">
               <thead className="bg-slate-50 text-[11px] text-slate-600">
                 <tr>
-                  <th className="px-3 py-2.5">Ref</th>
-                  <th className="px-3 py-2.5">Date</th>
-                  <th className="px-3 py-2.5">Name</th>
-                  <th className="px-3 py-2.5">Type</th>
-                  <th className="px-3 py-2.5">Method / Ref</th>
-                  <th className="px-3 py-2.5">Project</th>
-                  <th className="px-3 py-2.5">Description</th>
-                  <th className="px-3 py-2.5 text-right">Amount</th>
+                  <SortableTh label="Ref" sortKey="entryRef" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Date" sortKey="entryDate" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Name" sortKey="holderName" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Type" sortKey="entryType" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Method / Ref" sortKey="method" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Project" sortKey="project" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Description" sortKey="description" sort={entrySort} onSort={handleEntrySort} />
+                  <SortableTh label="Amount" sortKey="amount" sort={entrySort} onSort={handleEntrySort} align="right" />
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -770,15 +854,15 @@ export const PettyCashLedgerView: React.FC = () => {
             <table className="w-full min-w-[840px] text-left text-xs">
               <thead className="bg-slate-50 text-[11px] text-slate-600">
                 <tr>
-                  <th className="px-3 py-2.5">Ref</th>
-                  <th className="px-3 py-2.5">Date</th>
-                  <th className="px-3 py-2.5">Paid By</th>
-                  <th className="px-3 py-2.5">Project</th>
-                  <th className="px-3 py-2.5">Category</th>
-                  <th className="px-3 py-2.5">Description</th>
-                  <th className="px-3 py-2.5 text-right">Before GST</th>
-                  <th className="px-3 py-2.5 text-right">Total (Incl. GST)</th>
-                  <th className="px-3 py-2.5 text-right">Deducted</th>
+                  <SortableTh label="Ref" sortKey="costRef" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Date" sortKey="costDate" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Paid By" sortKey="paidBy" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Project" sortKey="project" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Category" sortKey="category" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Description" sortKey="description" sort={costSort} onSort={handleCostSort} />
+                  <SortableTh label="Before GST" sortKey="amountBeforeGst" sort={costSort} onSort={handleCostSort} align="right" />
+                  <SortableTh label="Total (Incl. GST)" sortKey="totalAmount" sort={costSort} onSort={handleCostSort} align="right" />
+                  <SortableTh label="Deducted" sortKey="deducted" sort={costSort} onSort={handleCostSort} align="right" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">

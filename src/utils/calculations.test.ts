@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as XLSX from 'xlsx';
+import {
+  getRecommendedDuplicateDeleteIds,
+  scanCommercialDuplicates,
+} from './commercialDuplicates.ts';
 import {
   calculateAnalysis,
   ensureDefaultTransportMarkup,
@@ -2350,6 +2356,100 @@ const impPcBal = computePettyCashBalances([impPc], [impCost], { costBasis: 'incl
 assert.equal(impPcBal.holders[0]?.holderName, 'Ramesh');
 assert.equal(impPcBal.holders[0]?.balance, 15840); // 30000 - 14160
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, master-commercial-csv, and backup tests passed.');
+// 35. Attached Master Project Data CSV full import (0 errors, cancelled POs allowed) + Duplicate Cleanup
+const masterCsvBuf = fs.readFileSync('public/assets/aistudio/FitOutRate_Master_Project_Data_CSV_04838cc6.csv');
+const masterWb = XLSX.read(masterCsvBuf, { type: 'buffer', raw: false });
+const masterSheetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+  masterWb.Sheets[masterWb.SheetNames[0]],
+  { defval: '' }
+);
+const realPlan = buildCommercialMasterImportPlan(
+  masterSheetRows,
+  { projects: [], purchaseOrders: [], payments: [], otherCosts: [], pettyCashEntries: [] },
+  'skip'
+);
+assert.equal(realPlan.totalRows, 1980);
+assert.equal(realPlan.unknownRows.length, 0);
+assert.equal(realPlan.totalErrors, 0, 'Cancelled POs with blank amounts should import without errors');
+assert.equal(realPlan.projects.length, 48);
+assert.equal(realPlan.pos.length, 561);
+assert.equal(realPlan.payments.length, 697);
+assert.equal(realPlan.otherCosts.length, 640);
+assert.equal(realPlan.pettyCash.length, 34);
 
+const realDupScan = scanCommercialDuplicates({
+  projects: realPlan.projects.map((x) => x.record),
+  purchaseOrders: realPlan.pos.map((x) => x.record),
+  payments: realPlan.payments.map((x) => x.record),
+  otherCosts: realPlan.otherCosts.map((x) => x.record),
+  pettyCashEntries: realPlan.pettyCash.map((x) => x.record),
+});
+assert.equal(realDupScan.purchaseOrders.length, 1);
+assert.equal(realDupScan.purchaseOrders[0].items[0].code, 'CREDWORKS-PO-00053'); // Open kept
+assert.equal(realDupScan.purchaseOrders[0].items[1].code, 'CREDMILL-PO-00101'); // Cancelled flagged
+assert.equal(realDupScan.otherCosts.length, 1);
+const dupCostCodes = realDupScan.otherCosts[0].items.map((x) => x.code).sort();
+assert.deepEqual(dupCostCodes, ['CST-0611', 'CST-0613']);
+assert.equal(realDupScan.exactExtraCount, 2);
+const autoDeleteIds = getRecommendedDuplicateDeleteIds([
+  ...realDupScan.projects,
+  ...realDupScan.purchaseOrders,
+  ...realDupScan.payments,
+  ...realDupScan.otherCosts,
+  ...realDupScan.pettyCash,
+]);
+assert.equal(autoDeleteIds.size, 2);
+assert.ok(realDupScan.nearGroupCount >= 1, 'Should surface different-date near matches for manual review');
 
+// Verify dashboard matches cross-project PO-allocated payments (PRJ-0048 / PRJ-0020) accurately
+const realDash = computeCommercialDashboard(
+  {
+    projects: realPlan.projects.map((x) => x.record).filter((x) => !autoDeleteIds.has(x.id)),
+    purchaseOrders: realPlan.pos.map((x) => x.record).filter((x) => !autoDeleteIds.has(x.id)),
+    payments: realPlan.payments.map((x) => x.record).filter((x) => !autoDeleteIds.has(x.id)),
+    otherCosts: realPlan.otherCosts.map((x) => x.record).filter((x) => !autoDeleteIds.has(x.id)),
+    paymentRequests: [],
+  },
+  {},
+  { marginMode: 'po_plus_additional', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(realDash.totalProjects, 48);
+assert.equal(realDash.totalActiveProjects, 37);
+assert.equal(realDash.totalAwardedValue, 159223240);
+assert.equal(realDash.totalRevisedAwardedValue, 163321594);
+assert.equal(realDash.totalPoValueInclGst, 121047340.7);
+assert.equal(realDash.totalPaymentsMade, 45291417);
+assert.equal(realDash.totalOutstandingPoAmount, 95718856.7); // 121,047,340.70 - 25,328,484 allocated PO payments
+assert.equal(realDash.totalAdditionalProjectCosts, 1884608);
+
+// Cross-link-aware keeper scoring preserves linked PO even when older
+const linkedOlderPo = {
+  ...impPo,
+  id: 'po_linked_old',
+  poNumber: 'DUP-PO-1',
+  status: 'Open' as const,
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+const unlinkedNewerPo = {
+  ...impPo,
+  id: 'po_unlinked_new',
+  poNumber: 'DUP-PO-1',
+  status: 'Open' as const,
+  updatedAt: '2026-12-01T00:00:00.000Z',
+};
+const linkedPay = {
+  ...impPay,
+  id: 'pay_link_1',
+  allocations: [{ poId: 'po_linked_old', amount: 1000 }],
+};
+const linkScan = scanCommercialDuplicates({
+  projects: [impProj],
+  purchaseOrders: [unlinkedNewerPo, linkedOlderPo],
+  payments: [linkedPay],
+  otherCosts: [],
+  pettyCashEntries: [],
+});
+assert.equal(linkScan.purchaseOrders.length, 1);
+assert.equal(linkScan.purchaseOrders[0].keepId, 'po_linked_old');
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, master-commercial-csv, commercial-duplicates, and backup tests passed.');
