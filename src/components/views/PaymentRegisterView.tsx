@@ -22,6 +22,8 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPaymentsToExcel } from '../../services/commercialExportService';
+import { missingCellClass, paymentCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 
 type PaymentSortKey =
   | 'paymentRef'
@@ -56,6 +58,9 @@ export const PaymentRegisterView: React.FC = () => {
   const [reverseTarget, setReverseTarget] = useState<PaymentRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PaymentRecord | null>(null);
   const [sort, setSort] = useState<SortState<PaymentSortKey> | null>(null);
+  const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_payments'));
+  const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(payments.map((p) => [p.id, paymentCompleteness(p, ids)])); }, [payments, commercialProjects]);
+  const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: PaymentSortKey) => {
     const descDefault: PaymentSortKey[] = ['paymentDate', 'amount', 'unallocated'];
@@ -83,6 +88,7 @@ export const PaymentRegisterView: React.FC = () => {
     const list = payments.filter((p) => {
       if (projectFilter !== 'All' && p.projectId !== projectFilter) return false;
       if (statusFilter !== 'All' && p.status !== statusFilter) return false;
+      if (incompleteOnly && !completenessById.get(p.id)?.isIncomplete) return false;
       if (q) {
         const hit =
           p.paymentRef.toLowerCase().includes(q) ||
@@ -121,7 +127,7 @@ export const PaymentRegisterView: React.FC = () => {
           return 0;
       }
     });
-  }, [payments, projectFilter, statusFilter, search, projMap, sort]);
+  }, [payments, projectFilter, statusFilter, search, projMap, sort, incompleteOnly, completenessById]);
 
   const totalPosted = useMemo(
     () => filtered.filter((p) => p.status === 'Posted').reduce((a, p) => a + p.amount, 0),
@@ -245,6 +251,7 @@ export const PaymentRegisterView: React.FC = () => {
             <option value="Posted">Posted</option>
             <option value="Reversed">Reversed</option>
           </select>
+          <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
         </div>
         <div className="text-xs text-slate-600">
           Net Posted Total: <strong className="tabular-nums text-emerald-700">{formatCurrency(totalPosted, settings)}</strong>
@@ -272,13 +279,13 @@ export const PaymentRegisterView: React.FC = () => {
             ) : (
               filtered.map((p) => (
                 <tr key={p.id} className={p.status === 'Reversed' ? 'bg-slate-50/70 text-slate-400' : 'hover:bg-slate-50'}>
-                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}</td>
+                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}<CompletenessBadge result={completenessById.get(p.id)} /></td>
                   <td className="px-3 py-2">{formatDateShort(p.paymentDate)}</td>
-                  <td className="px-3 py-2">{projMap.get(p.projectId)?.projectName || '—'}</td>
-                  <td className="px-3 py-2">{p.vendorName}</td>
-                  <td className="px-3 py-2 text-[11px]">
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'projectId')}`}>{projMap.get(p.projectId)?.projectName || '— missing'}</td>
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'vendorName')}`}>{p.vendorName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-[11px] ${missingCellClass(completenessById.get(p.id), 'allocations')}`}>
                     {(p.allocations || []).length === 0
-                      ? <span className="text-slate-400">Unallocated</span>
+                      ? <span className="font-medium text-red-700">Unallocated — missing PO link</span>
                       : p.allocations.map((a) => `${poMap.get(a.poId)?.poNumber || a.poId} (${formatCurrency(a.amount, settings)})`).join(', ')}
                   </td>
                   <td className={`px-3 py-2 text-right font-semibold tabular-nums ${p.amount < 0 ? 'text-red-700' : 'text-emerald-700'}`}>

@@ -17,6 +17,8 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportOtherCostsToExcel } from '../../services/commercialExportService';
+import { missingCellClass, otherCostCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 
 type OtherCostSortKey =
   | 'costRef'
@@ -68,6 +70,9 @@ export const OtherCostsView: React.FC = () => {
   const [editing, setEditing] = useState<OtherProjectCost | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<OtherProjectCost | null>(null);
   const [sort, setSort] = useState<SortState<OtherCostSortKey> | null>(null);
+  const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_costs'));
+  const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(otherCosts.map((c) => [c.id, otherCostCompleteness(c, ids)])); }, [otherCosts, commercialProjects]);
+  const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: OtherCostSortKey) => {
     const descDefault: OtherCostSortKey[] = ['costDate', 'beforeGst', 'total'];
@@ -97,6 +102,7 @@ export const OtherCostsView: React.FC = () => {
       : null;
     const list = otherCosts.filter((c) => {
       if (projectFilter !== 'All' && c.projectId !== projectFilter) return false;
+      if (incompleteOnly && !completenessById.get(c.id)?.isIncomplete) return false;
       if (paidByFilter === '__unassigned__' && normalizePersonKey(c.paidBy)) return false;
       if (paidByFilterKey && normalizePersonKey(c.paidBy) !== paidByFilterKey) return false;
       if (q) {
@@ -142,7 +148,7 @@ export const OtherCostsView: React.FC = () => {
           return 0;
       }
     });
-  }, [otherCosts, projectFilter, paidByFilter, search, projMap, sort]);
+  }, [otherCosts, projectFilter, paidByFilter, search, projMap, sort, incompleteOnly, completenessById]);
 
   const includedTotal = filtered
     .filter(isOtherCostIncludedInMargin)
@@ -253,6 +259,7 @@ export const OtherCostsView: React.FC = () => {
             <option value="__unassigned__">Unassigned (No Paid By)</option>
             {knownPaidByNames.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
+          <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
         </div>
         <div className="text-xs text-slate-600">
           Included in Margin (Excl. GST): <strong className="tabular-nums text-teal-800">{formatCurrency(includedTotal, settings)}</strong>
@@ -284,12 +291,12 @@ export const OtherCostsView: React.FC = () => {
                 const counts = isOtherCostIncludedInMargin(c);
                 return (
                   <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-semibold text-slate-900">{c.costRef}</td>
+                    <td className="px-3 py-2 font-semibold text-slate-900">{c.costRef}<CompletenessBadge result={completenessById.get(c.id)} /></td>
                     <td className="px-3 py-2 text-slate-600">{formatDateShort(c.costDate)}</td>
-                    <td className="px-3 py-2">{projMap.get(c.projectId)?.projectName || '—'}</td>
+                    <td className={`px-3 py-2 ${missingCellClass(completenessById.get(c.id), 'projectId')}`}>{projMap.get(c.projectId)?.projectName || '— missing'}</td>
                     <td className="px-3 py-2">{c.category}</td>
                     <td className="px-3 py-2">
-                      <div className="font-medium text-slate-800">{c.description}</div>
+                      <div className={`font-medium text-slate-800 ${missingCellClass(completenessById.get(c.id), 'description')}`}>{c.description || '— missing description'}</div>
                       {c.linkedPoId && (
                         <div className="text-[10px] text-amber-700">
                           Linked to PO {poMap.get(c.linkedPoId)?.poNumber || c.linkedPoId} (deduplicated)
@@ -302,7 +309,7 @@ export const OtherCostsView: React.FC = () => {
                           {c.paidBy}
                         </span>
                       ) : (
-                        <span className="text-slate-300">—</span>
+                        <span className="font-medium text-amber-700">— missing</span>
                       )}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(c.amountBeforeGst, settings)}</td>

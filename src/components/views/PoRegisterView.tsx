@@ -15,6 +15,8 @@ import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPurchaseOrdersToExcel } from '../../services/commercialExportService';
+import { hasMissing, missingCellClass, poCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 
 type PoSortKey =
   | 'poNumber'
@@ -56,6 +58,9 @@ export const PoRegisterView: React.FC = () => {
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [prPoIds, setPrPoIds] = useState<string[]>([]);
   const [sort, setSort] = useState<SortState<PoSortKey> | null>(null);
+  const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_pos'));
+  const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(purchaseOrders.map((po) => [po.id, poCompleteness(po, ids)])); }, [purchaseOrders, commercialProjects]);
+  const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: PoSortKey) => {
     const numOrDate: PoSortKey[] = ['poDate', 'beforeGst', 'gst', 'inclGst', 'paid', 'outstanding'];
@@ -89,6 +94,7 @@ export const PoRegisterView: React.FC = () => {
       .filter((po) => {
         if (projectFilter !== 'All' && po.projectId !== projectFilter) return false;
         if (vendorFilter !== 'All' && po.vendorName.trim() !== vendorFilter) return false;
+        if (incompleteOnly && !completenessById.get(po.id)?.isIncomplete) return false;
         if (q) {
           const hit =
             po.poNumber.toLowerCase().includes(q) ||
@@ -133,7 +139,7 @@ export const PoRegisterView: React.FC = () => {
           return 0;
       }
     });
-  }, [purchaseOrders, payments, paymentRequests, basis, projectFilter, vendorFilter, statusFilter, search, projMap, sort]);
+  }, [purchaseOrders, payments, paymentRequests, basis, projectFilter, vendorFilter, statusFilter, search, projMap, sort, incompleteOnly, completenessById]);
 
   const totals = useMemo(() => {
     return rows.reduce(
@@ -311,6 +317,7 @@ export const PoRegisterView: React.FC = () => {
           <option value="All">All Statuses</option>
           {PO_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
         </select>
+        <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
       </div>
 
       {/* Table */}
@@ -341,12 +348,12 @@ export const PoRegisterView: React.FC = () => {
                   <td className="px-3 py-2">
                     <input type="checkbox" checked={selectedIds.includes(s.po.id)} onChange={() => toggleSelect(s.po.id)} />
                   </td>
-                  <td className="px-3 py-2 font-semibold text-slate-900">{s.po.poNumber}</td>
+                  <td className="px-3 py-2 font-semibold text-slate-900">{s.po.poNumber}<CompletenessBadge result={completenessById.get(s.po.id)} /></td>
                   <td className="px-3 py-2 text-slate-600">{formatDateShort(s.po.poDate)}</td>
-                  <td className="px-3 py-2 text-slate-700">{projMap.get(s.po.projectId)?.projectName || '—'}</td>
-                  <td className="px-3 py-2 text-slate-800">{s.po.vendorName}</td>
+                  <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(s.po.id), 'projectId')}`}>{projMap.get(s.po.projectId)?.projectName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-slate-800 ${missingCellClass(completenessById.get(s.po.id), 'vendorName')}`}>{s.po.vendorName || '— missing'}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.valueBeforeGst, settings)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-slate-500">{formatCurrency(s.gstAmount, settings)}</td>
+                  <td className={`px-3 py-2 text-right tabular-nums text-slate-500 ${missingCellClass(completenessById.get(s.po.id), 'gstRate')}`} title={hasMissing(completenessById.get(s.po.id), 'gstRate') ? 'GST 0% — check if exempt or missing' : undefined}>{formatCurrency(s.gstAmount, settings)}</td>
                   <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(s.totalValueInclGst, settings)}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{formatCurrency(s.actualPaid, settings)}</td>
                   <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-700">{formatCurrency(s.outstandingAmount, settings)}</td>

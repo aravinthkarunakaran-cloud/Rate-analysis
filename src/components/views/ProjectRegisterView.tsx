@@ -16,6 +16,8 @@ import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { ProjectDetailView } from '../ui/ProjectDetailView';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportProjectsToExcel } from '../../services/commercialExportService';
+import { hasMissing, missingCellClass, projectCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 
 type ProjectSortKey = string;
 
@@ -47,6 +49,9 @@ export const ProjectRegisterView: React.FC = () => {
   const [editing, setEditing] = useState<CommercialProject | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CommercialProject | null>(null);
   const [sort, setSort] = useState<SortState<ProjectSortKey> | null>(null);
+  const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_projects'));
+  const completenessById = useMemo(() => new Map(commercialProjects.map((p) => [p.id, projectCompleteness(p)])), [commercialProjects]);
+  const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: ProjectSortKey) => {
     const descDefault = ['revisedAwarded', 'poInclGst', 'estCost', 'estProfit', 'marginPct'].includes(key);
@@ -112,6 +117,7 @@ export const ProjectRegisterView: React.FC = () => {
     const list = commercialProjects
       .filter((p) => {
         if (statusFilter !== 'All' && p.status !== statusFilter) return false;
+        if (incompleteOnly && !completenessById.get(p.id)?.isIncomplete) return false;
         if (q) {
           const hit =
             p.projectCode.toLowerCase().includes(q) ||
@@ -168,7 +174,7 @@ export const ProjectRegisterView: React.FC = () => {
           return 0;
       }
     });
-  }, [commercialProjects, purchaseOrders, payments, otherCosts, paymentRequests, search, statusFilter, settings, sort, projectCols]);
+  }, [commercialProjects, purchaseOrders, payments, otherCosts, paymentRequests, search, statusFilter, settings, sort, projectCols, incompleteOnly, completenessById]);
 
   if (activeProject) {
     return (
@@ -337,6 +343,7 @@ export const ProjectRegisterView: React.FC = () => {
           <option value="All">All Statuses</option>
           {PROJECT_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
+        <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
       </div>
 
       {/* Register Table */}
@@ -386,12 +393,12 @@ export const ProjectRegisterView: React.FC = () => {
                   onClick={() => setActiveProjectId(s.project.id)}
                   className="cursor-pointer hover:bg-slate-50"
                 >
-                  <td className="px-3 py-2.5 font-semibold text-teal-700">{s.project.projectCode}</td>
+                  <td className="px-3 py-2.5 font-semibold text-teal-700">{s.project.projectCode}<CompletenessBadge result={completenessById.get(s.project.id)} /></td>
                   <td className="px-3 py-2.5 font-medium text-slate-900">
                     {s.project.projectName}
-                    <div className="text-[10px] text-slate-400">{s.project.location}</div>
+                    <div className={`text-[10px] ${hasMissing(completenessById.get(s.project.id), 'location') ? 'font-medium text-amber-700' : 'text-slate-400'}`}>{s.project.location || '— missing location'}</div>
                   </td>
-                  <td className="px-3 py-2.5 text-slate-700">{s.project.clientName || '—'}</td>
+                  <td className={`px-3 py-2.5 text-slate-700 ${missingCellClass(completenessById.get(s.project.id), 'clientName')}`}>{s.project.clientName || '— missing'}</td>
                   <td className="px-3 py-2.5">
                     <span className={`inline-block whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold ${getStatusBadgeClass(s.project.status)}`}>
                       {s.project.status}

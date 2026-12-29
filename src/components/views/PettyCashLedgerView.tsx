@@ -42,6 +42,8 @@ import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPettyCashToExcel } from '../../services/commercialExportService';
+import { missingCellClass, pettyCashCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 
 type LedgerTab = 'statement' | 'entries' | 'costs';
 type HolderSortKey = 'holderName' | 'cashReceived' | 'cashReturned' | 'adjustments' | 'spentFromOtherCosts' | 'balance' | 'activity';
@@ -69,7 +71,10 @@ export const PettyCashLedgerView: React.FC = () => {
   const [selectedHolder, setSelectedHolder] = useState<string>('All');
   const [costBasis, setCostBasis] = useState<GstCostBasis>('incl_gst');
   const [search, setSearch] = useState('');
-  const [activeTab, setActiveTab] = useState<LedgerTab>('statement');
+  const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_petty_cash'));
+  const [activeTab, setActiveTab] = useState<LedgerTab>(() => (incompleteOnly ? 'entries' : 'statement'));
+  const completenessById = useMemo(() => new Map(pettyCashEntries.map((e) => [e.id, pettyCashCompleteness(e)])), [pettyCashEntries]);
+  const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
   const [holderSort, setHolderSort] = useState<SortState<HolderSortKey> | null>(null);
   const [statementSort, setStatementSort] = useState<SortState<StatementSortKey> | null>(null);
   const [entrySort, setEntrySort] = useState<SortState<EntrySortKey> | null>(null);
@@ -184,6 +189,7 @@ export const PettyCashLedgerView: React.FC = () => {
     const list = pettyCashEntries.filter((e) => {
       if (projectFilter !== 'All' && e.projectId !== projectFilter) return false;
       if (selectedHolderKey && normalizePersonKey(e.holderName) !== selectedHolderKey) return false;
+      if (incompleteOnly && !completenessById.get(e.id)?.isIncomplete) return false;
       if (q) {
         const hit =
           e.entryRef.toLowerCase().includes(q) ||
@@ -210,7 +216,7 @@ export const PettyCashLedgerView: React.FC = () => {
           return compareSortValues(a[entrySort.key], b[entrySort.key], entrySort.dir);
       }
     });
-  }, [pettyCashEntries, projectFilter, selectedHolderKey, search, entrySort, projMap]);
+  }, [pettyCashEntries, projectFilter, selectedHolderKey, search, entrySort, projMap, incompleteOnly, completenessById]);
 
   const filteredMappedCosts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -531,6 +537,7 @@ export const PettyCashLedgerView: React.FC = () => {
             <UserCheck className="h-4 w-4 text-teal-700" />
             <h2 className="text-sm font-semibold text-slate-900">Balance Under Each Name</h2>
           </div>
+          <span className="mb-1"><IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => { setIncompleteOnly((v) => !v); setActiveTab('entries'); }} /></span>
           {selectedHolder !== 'All' && (
             <button
               type="button"
@@ -787,12 +794,12 @@ export const PettyCashLedgerView: React.FC = () => {
                     return (
                       <tr key={e.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-900">
-                          {e.entryRef}
+                          {e.entryRef}<CompletenessBadge result={completenessById.get(e.id)} />
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap text-slate-600">
                           {formatDateShort(e.entryDate)}
                         </td>
-                        <td className="px-3 py-2 font-medium text-slate-900">{e.holderName}</td>
+                        <td className={`px-3 py-2 font-medium text-slate-900 ${missingCellClass(completenessById.get(e.id), 'holderName')}`}>{e.holderName || '— missing'}</td>
                         <td className="px-3 py-2">
                           <span
                             className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
@@ -815,7 +822,7 @@ export const PettyCashLedgerView: React.FC = () => {
                         <td className="px-3 py-2 text-slate-600">
                           {e.projectId ? projMap.get(e.projectId)?.projectName || '—' : 'General'}
                         </td>
-                        <td className="px-3 py-2 text-slate-700">{e.description || '—'}</td>
+                        <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(e.id), 'description')}`}>{e.description || '— missing'}</td>
                         <td
                           className={`px-3 py-2 text-right font-semibold tabular-nums ${
                             delta < 0 ? 'text-red-700' : 'text-teal-800'

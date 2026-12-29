@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Info, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode } from '../../types';
+import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode, NavRoute } from '../../types';
 import {
   computeCommercialDashboard,
   GST_BASIS_OPTIONS,
@@ -14,6 +14,7 @@ import { CommercialCharts } from '../ui/CommercialCharts';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { CommercialMasterImportModal } from '../ui/CommercialMasterImportModal';
 import { CommercialDuplicatesModal } from '../ui/CommercialDuplicatesModal';
+import { otherCostCompleteness, paymentCompleteness, pettyCashCompleteness, poCompleteness, projectCompleteness, setIncompleteOnlyFlag, summarize } from '../../utils/completeness';
 
 export const CommercialDashboardView: React.FC = () => {
   const {
@@ -93,6 +94,18 @@ export const CommercialDashboardView: React.FC = () => {
       settings.defaultPaymentRequestBasis,
     ]
   );
+
+  const completenessCards = useMemo(() => {
+    const ids = new Set(commercialProjects.map((p) => p.id));
+    const cards: Array<{ label: string; route: NavRoute; summary: ReturnType<typeof summarize> }> = [
+      { label: 'Projects', route: 'comm_projects', summary: summarize(commercialProjects, projectCompleteness) },
+      { label: 'Purchase Orders', route: 'comm_pos', summary: summarize(purchaseOrders, (po) => poCompleteness(po, ids)) },
+      { label: 'Payments', route: 'comm_payments', summary: summarize(payments.filter((p) => p.status === 'Posted'), (p) => paymentCompleteness(p, ids)) },
+      { label: 'Other Costs', route: 'comm_costs', summary: summarize(otherCosts, (c) => otherCostCompleteness(c, ids)) },
+      { label: 'Petty Cash', route: 'comm_petty_cash', summary: summarize(pettyCashEntries, pettyCashCompleteness) },
+    ];
+    return cards;
+  }, [commercialProjects, purchaseOrders, payments, otherCosts, pettyCashEntries]);
 
   const resetFilters = () => {
     setProjectFilter('All');
@@ -317,6 +330,33 @@ export const CommercialDashboardView: React.FC = () => {
             {k.hint && <div className="mt-0.5 text-[10px] text-slate-400">{k.hint}</div>}
           </button>
         ))}
+      </div>
+
+      {/* Workspace completeness — missing details to fill (all records) */}
+      <div className="rounded-lg border border-red-200 bg-red-50/50 p-3">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-bold text-slate-900">Missing details to fill — workspace completeness (all records)</h2>
+          <span className="text-[11px] text-slate-500">Red = required for money correctness · Amber = check · Click a card to see only incomplete records, then Edit to fill</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          {completenessCards.map((card) => (
+            <button
+              key={card.route}
+              type="button"
+              onClick={() => { setIncompleteOnlyFlag(card.route); setRoute(card.route); }}
+              className="rounded-lg border border-slate-200 bg-white p-3 text-left transition-colors hover:border-red-400 hover:bg-red-50/40"
+            >
+              <div className="text-[11px] font-medium text-slate-500">{card.label}</div>
+              <div className={`mt-1 text-base font-bold tabular-nums ${card.summary.incomplete > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                {card.summary.incomplete} / {card.summary.total} incomplete
+              </div>
+              {card.summary.red > 0 && <div className="text-[11px] font-medium text-red-600">{card.summary.red} with required fields missing</div>}
+              <div className="mt-1 text-[10.5px] leading-snug text-slate-500">
+                {card.summary.byField.slice(0, 3).map((f) => `${f.label} ${f.count}`).join(' · ') || 'All complete'}
+              </div>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* 7 Charts */}
