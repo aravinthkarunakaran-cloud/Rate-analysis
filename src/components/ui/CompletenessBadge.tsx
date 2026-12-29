@@ -9,14 +9,16 @@ export const CompletenessBadge: React.FC<{ result: Completeness | undefined; onC
     .join('\n')}`;
   const className =
     result.redCount > 0
-      ? 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-red-700'
-      : 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-800';
+      ? 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-50 min-h-[36px] px-2.5 py-1.5 align-middle text-[11px] touch-manipulation select-none active:scale-95 font-semibold text-red-700'
+      : 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 min-h-[36px] px-2.5 py-1.5 align-middle text-[11px] touch-manipulation select-none active:scale-95 font-semibold text-amber-800';
   return (
     <button type="button" className={`${className} cursor-pointer hover:brightness-95`} title={title}
       aria-label={`Fill ${result.missing.length} missing details: ${result.missing.map((m) => m.label).join(', ')}`}
-      onClick={(e) => { e.stopPropagation(); onClick?.(); }}>
-      <AlertTriangle className="h-3 w-3" />
-      {result.missing.length} missing — click to fill
+      onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClick?.(); }}>
+      <AlertTriangle className="pointer-events-none h-3.5 w-3.5" />
+      <span className="pointer-events-none">{result.missing.length} missing — tap to fill</span>
     </button>
   );
 };
@@ -32,8 +34,8 @@ export const IncompleteOnlyChip: React.FC<{
     title="Show only records with missing details to fill"
     className={
       active
-        ? 'inline-flex items-center gap-1 rounded-full border border-red-600 bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-700'
-        : 'inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100'
+        ? 'inline-flex items-center gap-1 rounded-full border border-red-600 bg-red-600 min-h-[36px] px-3 py-2 text-xs touch-manipulation font-medium text-white hover:bg-red-700'
+        : 'inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-50 min-h-[36px] px-3 py-2 text-xs touch-manipulation font-medium text-red-700 hover:bg-red-100'
     }
   >
     <AlertTriangle className="h-3.5 w-3.5" />
