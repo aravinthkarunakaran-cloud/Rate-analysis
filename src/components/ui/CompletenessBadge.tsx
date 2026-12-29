@@ -2,9 +2,9 @@ import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Completeness } from '../../utils/completeness';
 
-export const CompletenessBadge: React.FC<{ result: Completeness | undefined }> = ({ result }) => {
+export const CompletenessBadge: React.FC<{ result: Completeness | undefined; onClick?: () => void }> = ({ result, onClick }) => {
   if (!result || !result.isIncomplete) return null;
-  const title = `Missing details — click Edit to fill:\n${result.missing
+  const title = `Missing details — click to fill:\n${result.missing
     .map((m) => `• ${m.label}${m.severity === 'red' ? ' (required)' : ''}`)
     .join('\n')}`;
   const className =
@@ -12,10 +12,12 @@ export const CompletenessBadge: React.FC<{ result: Completeness | undefined }> =
       ? 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-red-300 bg-red-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-red-700'
       : 'ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-semibold text-amber-800';
   return (
-    <span className={className} title={title}>
+    <button type="button" className={`${className} cursor-pointer hover:brightness-95`} title={title}
+      aria-label={`Fill ${result.missing.length} missing details: ${result.missing.map((m) => m.label).join(', ')}`}
+      onClick={(e) => { e.stopPropagation(); onClick?.(); }}>
       <AlertTriangle className="h-3 w-3" />
-      {result.missing.length} missing
-    </span>
+      {result.missing.length} missing — click to fill
+    </button>
   );
 };
 

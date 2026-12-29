@@ -17,8 +17,9 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportOtherCostsToExcel } from '../../services/commercialExportService';
-import { missingCellClass, otherCostCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { missingCellClass, otherCostCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
+import { MissingDataModal } from '../ui/MissingDataModal';
 
 type OtherCostSortKey =
   | 'costRef'
@@ -72,6 +73,21 @@ export const OtherCostsView: React.FC = () => {
   const [sort, setSort] = useState<SortState<OtherCostSortKey> | null>(null);
   const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_costs'));
   const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(otherCosts.map((c) => [c.id, otherCostCompleteness(c, ids)])); }, [otherCosts, commercialProjects]);
+
+  const [fixRecord, setFixRecord] = useState<OtherProjectCost | null>(null);
+  const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
+  const openFix = (record: OtherProjectCost, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const saveFix = async (values: Record<string, string>) => {
+    if (!fixRecord) return [];
+    const gstAmount = values.gstAmount !== undefined ? Number(values.gstAmount) : fixRecord.gstAmount;
+    const totalAmount = values.totalAmount !== undefined ? Number(values.totalAmount) : fixRecord.amountBeforeGst + gstAmount;
+    const merged = { ...fixRecord, ...values, gstAmount, totalAmount,
+      amountBeforeGst: values.totalAmount !== undefined ? Math.max(0, totalAmount - gstAmount) : fixRecord.amountBeforeGst,
+      updatedAt: new Date().toISOString() };
+    await saveOtherCost(merged);
+    setFixRecord(merged);
+    return otherCostCompleteness(merged, new Set(commercialProjects.map((p) => p.id))).missing;
+  };
   const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: OtherCostSortKey) => {
@@ -291,12 +307,12 @@ export const OtherCostsView: React.FC = () => {
                 const counts = isOtherCostIncludedInMargin(c);
                 return (
                   <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-semibold text-slate-900">{c.costRef}<CompletenessBadge result={completenessById.get(c.id)} /></td>
+                    <td className="px-3 py-2 font-semibold text-slate-900">{c.costRef}<CompletenessBadge result={completenessById.get(c.id)} onClick={() => openFix(c)} /></td>
                     <td className="px-3 py-2 text-slate-600">{formatDateShort(c.costDate)}</td>
-                    <td className={`px-3 py-2 ${missingCellClass(completenessById.get(c.id), 'projectId')}`}>{projMap.get(c.projectId)?.projectName || '— missing'}</td>
+                    <td className={`px-3 py-2 ${missingCellClass(completenessById.get(c.id), 'projectId')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(c.id)?.missing.some((x) => x.key === 'projectId')) openFix(c, 'projectId'); }} title="Click to fill missing detail">{projMap.get(c.projectId)?.projectName || '— missing'}</td>
                     <td className="px-3 py-2">{c.category}</td>
                     <td className="px-3 py-2">
-                      <div className={`font-medium text-slate-800 ${missingCellClass(completenessById.get(c.id), 'description')}`}>{c.description || '— missing description'}</div>
+                      <div className={`font-medium text-slate-800 ${missingCellClass(completenessById.get(c.id), 'description')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(c.id)?.missing.some((x) => x.key === 'description')) openFix(c, 'description'); }} title="Click to fill missing detail">{c.description || '— missing description'}</div>
                       {c.linkedPoId && (
                         <div className="text-[10px] text-amber-700">
                           Linked to PO {poMap.get(c.linkedPoId)?.poNumber || c.linkedPoId} (deduplicated)
@@ -456,6 +472,19 @@ export const OtherCostsView: React.FC = () => {
         message={`Delete "${deleteTarget?.costRef} — ${deleteTarget?.description}"?`}
         confirmLabel="Delete"
       />
+      {fixRecord && (
+        <MissingDataModal
+          open
+          title="Fill missing cost details"
+          recordLabel={`${fixRecord.costRef} — ${fixRecord.description || fixRecord.vendorName}`}
+          missing={completenessById.get(fixRecord.id)?.missing || []}
+          initialValues={initialMissingValues(fixRecord as unknown as Record<string, unknown>, completenessById.get(fixRecord.id)?.missing || [])}
+          focusKey={fixFocusKey}
+        projects={commercialProjects}
+          onClose={() => setFixRecord(null)}
+          onSave={saveFix}
+        />
+      )}
     </div>
   );
 };

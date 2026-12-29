@@ -22,8 +22,9 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPaymentsToExcel } from '../../services/commercialExportService';
-import { missingCellClass, paymentCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { missingCellClass, paymentCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
+import { MissingDataModal } from '../ui/MissingDataModal';
 
 type PaymentSortKey =
   | 'paymentRef'
@@ -60,6 +61,20 @@ export const PaymentRegisterView: React.FC = () => {
   const [sort, setSort] = useState<SortState<PaymentSortKey> | null>(null);
   const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_payments'));
   const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(payments.map((p) => [p.id, paymentCompleteness(p, ids)])); }, [payments, commercialProjects]);
+
+  const [fixRecord, setFixRecord] = useState<PaymentRecord | null>(null);
+  const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
+  const openFix = (record: PaymentRecord, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const saveFix = async (values: Record<string, string>) => {
+    if (!fixRecord) return [];
+    const { allocPoId, allocAmount, ...rest } = values;
+    const merged = { ...fixRecord, ...rest, amount: rest.amount !== undefined ? Number(rest.amount) : fixRecord.amount,
+      allocations: allocPoId ? [{ poId: allocPoId, amount: Number(allocAmount || Math.abs(fixRecord.amount)) }] : fixRecord.allocations,
+      updatedAt: new Date().toISOString() };
+    await savePayment(merged);
+    setFixRecord(merged);
+    return paymentCompleteness(merged, new Set(commercialProjects.map((x) => x.id))).missing;
+  };
   const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: PaymentSortKey) => {
@@ -279,11 +294,11 @@ export const PaymentRegisterView: React.FC = () => {
             ) : (
               filtered.map((p) => (
                 <tr key={p.id} className={p.status === 'Reversed' ? 'bg-slate-50/70 text-slate-400' : 'hover:bg-slate-50'}>
-                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}<CompletenessBadge result={completenessById.get(p.id)} /></td>
+                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}<CompletenessBadge result={completenessById.get(p.id)} onClick={() => openFix(p)} /></td>
                   <td className="px-3 py-2">{formatDateShort(p.paymentDate)}</td>
-                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'projectId')}`}>{projMap.get(p.projectId)?.projectName || '— missing'}</td>
-                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'vendorName')}`}>{p.vendorName || '— missing'}</td>
-                  <td className={`px-3 py-2 text-[11px] ${missingCellClass(completenessById.get(p.id), 'allocations')}`}>
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'projectId')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'projectId')) openFix(p, 'projectId'); }} title="Click to fill missing detail">{projMap.get(p.projectId)?.projectName || '— missing'}</td>
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'vendorName')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'vendorName')) openFix(p, 'vendorName'); }} title="Click to fill missing detail">{p.vendorName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-[11px] ${missingCellClass(completenessById.get(p.id), 'allocations')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'allocations')) openFix(p, 'allocations'); }} title="Click to fill missing detail">
                     {(p.allocations || []).length === 0
                       ? <span className="font-medium text-red-700">Unallocated — missing PO link</span>
                       : p.allocations.map((a) => `${poMap.get(a.poId)?.poNumber || a.poId} (${formatCurrency(a.amount, settings)})`).join(', ')}
@@ -491,6 +506,21 @@ export const PaymentRegisterView: React.FC = () => {
         message={`Delete draft voucher ${deleteTarget?.paymentRef}?`}
         confirmLabel="Delete Draft"
       />
+      {fixRecord && (
+        <MissingDataModal
+          open
+          title="Fill missing payment details"
+          recordLabel={`${fixRecord.paymentRef} — ${fixRecord.vendorName}`}
+          missing={completenessById.get(fixRecord.id)?.missing || []}
+          initialValues={initialMissingValues(fixRecord as unknown as Record<string, unknown>, completenessById.get(fixRecord.id)?.missing || [])}
+          focusKey={fixFocusKey}
+        projects={commercialProjects}
+        purchaseOrders={purchaseOrders}
+        paymentAmount={fixRecord?.amount}
+          onClose={() => setFixRecord(null)}
+          onSave={saveFix}
+        />
+      )}
     </div>
   );
 };

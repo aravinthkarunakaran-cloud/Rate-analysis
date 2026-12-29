@@ -179,3 +179,28 @@ export const setIncompleteOnlyFlag = (route: string): void => {
     // sessionStorage unavailable — register opens unfiltered, chip still works.
   }
 };
+
+export type FieldInputType = 'text' | 'number' | 'date' | 'project' | 'gstRate' | 'allocations';
+
+const FIELD_INPUTS: Record<string, FieldInputType> = {
+  projectId: 'project',
+  allocations: 'allocations',
+  gstRate: 'gstRate',
+  awardedValue: 'number', targetBudget: 'number', valueBeforeGst: 'number',
+  amount: 'number', totalAmount: 'number', gstAmount: 'number',
+  startDate: 'date', expectedCompletionDate: 'date', poDate: 'date',
+  requiredPaymentDate: 'date', paymentDate: 'date', costDate: 'date', entryDate: 'date',
+};
+
+export const fieldInputType = (key: string): FieldInputType => FIELD_INPUTS[key] || 'text';
+
+export const initialMissingValues = (
+  record: Record<string, unknown>,
+  missing: MissingField[],
+): Record<string, string> =>
+  Object.fromEntries(
+    missing.map((m) => {
+      const v = record[m.key];
+      return [m.key, v === undefined || v === null || v === 0 ? '' : String(v)];
+    }),
+  );

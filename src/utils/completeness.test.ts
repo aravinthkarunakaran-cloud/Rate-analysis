@@ -4,6 +4,8 @@ import {
   poCompleteness,
   projectCompleteness,
   summarize,
+  fieldInputType,
+  initialMissingValues,
 } from './completeness.ts';
 
 const projectIds = new Set(['p1']);
@@ -46,5 +48,20 @@ const summary = summarize([po, { ...po, id: 'po2', gstRate: 18, requiredPaymentD
 );
 assert.equal(summary.total, 2);
 assert.equal(summary.incomplete, 1);
+
+
+// Modal field mapping: every missing key gets a usable input type.
+assert.equal(fieldInputType('projectId'), 'project');
+assert.equal(fieldInputType('allocations'), 'allocations');
+assert.equal(fieldInputType('gstRate'), 'gstRate');
+assert.equal(fieldInputType('requiredPaymentDate'), 'date');
+assert.equal(fieldInputType('targetBudget'), 'number');
+assert.equal(fieldInputType('clientName'), 'text');
+const initials = initialMissingValues(
+  { clientName: '', targetBudget: 0, location: 'BLR' },
+  projectCompleteness({ ...completeProject, clientName: '', targetBudget: 0 }).missing,
+);
+assert.equal(initials.clientName, '');
+assert.equal(initials.targetBudget, '');
 
 console.log('completeness tests passed');

@@ -16,8 +16,9 @@ import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { ProjectDetailView } from '../ui/ProjectDetailView';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportProjectsToExcel } from '../../services/commercialExportService';
-import { hasMissing, missingCellClass, projectCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { hasMissing, missingCellClass, projectCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
+import { MissingDataModal } from '../ui/MissingDataModal';
 
 type ProjectSortKey = string;
 
@@ -51,6 +52,17 @@ export const ProjectRegisterView: React.FC = () => {
   const [sort, setSort] = useState<SortState<ProjectSortKey> | null>(null);
   const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_projects'));
   const completenessById = useMemo(() => new Map(commercialProjects.map((p) => [p.id, projectCompleteness(p)])), [commercialProjects]);
+
+  const [fixRecord, setFixRecord] = useState<CommercialProject | null>(null);
+  const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
+  const openFix = (record: CommercialProject, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const saveFix = async (values: Record<string, string>) => {
+    if (!fixRecord) return [];
+    const merged = { ...fixRecord, ...values, awardedValue: values.awardedValue !== undefined ? Number(values.awardedValue) : fixRecord.awardedValue, targetBudget: values.targetBudget !== undefined ? Number(values.targetBudget) : fixRecord.targetBudget, updatedAt: new Date().toISOString() };
+    await saveCommercialProject(merged);
+    setFixRecord(merged);
+    return projectCompleteness(merged).missing;
+  };
   const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: ProjectSortKey) => {
@@ -393,12 +405,12 @@ export const ProjectRegisterView: React.FC = () => {
                   onClick={() => setActiveProjectId(s.project.id)}
                   className="cursor-pointer hover:bg-slate-50"
                 >
-                  <td className="px-3 py-2.5 font-semibold text-teal-700">{s.project.projectCode}<CompletenessBadge result={completenessById.get(s.project.id)} /></td>
+                  <td className="px-3 py-2.5 font-semibold text-teal-700">{s.project.projectCode}<CompletenessBadge result={completenessById.get(s.project.id)} onClick={() => openFix(s.project)} /></td>
                   <td className="px-3 py-2.5 font-medium text-slate-900">
                     {s.project.projectName}
-                    <div className={`text-[10px] ${hasMissing(completenessById.get(s.project.id), 'location') ? 'font-medium text-amber-700' : 'text-slate-400'}`}>{s.project.location || '— missing location'}</div>
+                    <div className={`text-[10px] ${hasMissing(completenessById.get(s.project.id), 'location') ? 'cursor-pointer font-medium text-amber-700 underline decoration-dotted' : 'text-slate-400'}`} onClick={(e) => { e.stopPropagation(); if (hasMissing(completenessById.get(s.project.id), 'location')) openFix(s.project, 'location'); }} title="Click to fill missing location">{s.project.location || '— missing location'}</div>
                   </td>
-                  <td className={`px-3 py-2.5 text-slate-700 ${missingCellClass(completenessById.get(s.project.id), 'clientName')}`}>{s.project.clientName || '— missing'}</td>
+                  <td className={`px-3 py-2.5 text-slate-700 ${missingCellClass(completenessById.get(s.project.id), 'clientName')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(s.project.id)?.missing.some((x) => x.key === 'clientName')) openFix(s.project, 'clientName'); }} title="Click to fill missing detail">{s.project.clientName || '— missing'}</td>
                   <td className="px-3 py-2.5">
                     <span className={`inline-block whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold ${getStatusBadgeClass(s.project.status)}`}>
                       {s.project.status}
@@ -614,6 +626,19 @@ export const ProjectRegisterView: React.FC = () => {
         message={`Delete "${deleteTarget?.projectName}"? Linked POs, payments, and requests will remain preserved.`}
         confirmLabel="Delete Project"
       />
+      {fixRecord && (
+        <MissingDataModal
+          open
+          title="Fill missing project details"
+          recordLabel={`${fixRecord.projectCode} — ${fixRecord.projectName}`}
+          missing={completenessById.get(fixRecord.id)?.missing || []}
+          initialValues={initialMissingValues(fixRecord as unknown as Record<string, unknown>, completenessById.get(fixRecord.id)?.missing || [])}
+          focusKey={fixFocusKey}
+        projects={commercialProjects}
+          onClose={() => setFixRecord(null)}
+          onSave={saveFix}
+        />
+      )}
     </div>
   );
 };

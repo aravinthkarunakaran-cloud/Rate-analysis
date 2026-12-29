@@ -42,8 +42,9 @@ import { Modal } from '../ui/Modal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPettyCashToExcel } from '../../services/commercialExportService';
-import { missingCellClass, pettyCashCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { missingCellClass, pettyCashCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
+import { MissingDataModal } from '../ui/MissingDataModal';
 
 type LedgerTab = 'statement' | 'entries' | 'costs';
 type HolderSortKey = 'holderName' | 'cashReceived' | 'cashReturned' | 'adjustments' | 'spentFromOtherCosts' | 'balance' | 'activity';
@@ -74,6 +75,17 @@ export const PettyCashLedgerView: React.FC = () => {
   const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_petty_cash'));
   const [activeTab, setActiveTab] = useState<LedgerTab>(() => (incompleteOnly ? 'entries' : 'statement'));
   const completenessById = useMemo(() => new Map(pettyCashEntries.map((e) => [e.id, pettyCashCompleteness(e)])), [pettyCashEntries]);
+
+  const [fixRecord, setFixRecord] = useState<PettyCashEntry | null>(null);
+  const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
+  const openFix = (record: PettyCashEntry, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const saveFix = async (values: Record<string, string>) => {
+    if (!fixRecord) return [];
+    const merged = { ...fixRecord, ...values, amount: values.amount !== undefined ? Number(values.amount) : fixRecord.amount, updatedAt: new Date().toISOString() };
+    await savePettyCashEntry(merged);
+    setFixRecord(merged);
+    return pettyCashCompleteness(merged).missing;
+  };
   const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
   const [holderSort, setHolderSort] = useState<SortState<HolderSortKey> | null>(null);
   const [statementSort, setStatementSort] = useState<SortState<StatementSortKey> | null>(null);
@@ -794,12 +806,12 @@ export const PettyCashLedgerView: React.FC = () => {
                     return (
                       <tr key={e.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-900">
-                          {e.entryRef}<CompletenessBadge result={completenessById.get(e.id)} />
+                          {e.entryRef}<CompletenessBadge result={completenessById.get(e.id)} onClick={() => openFix(e)} />
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap text-slate-600">
                           {formatDateShort(e.entryDate)}
                         </td>
-                        <td className={`px-3 py-2 font-medium text-slate-900 ${missingCellClass(completenessById.get(e.id), 'holderName')}`}>{e.holderName || '— missing'}</td>
+                        <td className={`px-3 py-2 font-medium text-slate-900 ${missingCellClass(completenessById.get(e.id), 'holderName')}`} onClick={(ev) => { ev.stopPropagation(); if (completenessById.get(e.id)?.missing.some((x) => x.key === 'holderName')) openFix(e, 'holderName'); }} title="Click to fill missing detail">{e.holderName || '— missing'}</td>
                         <td className="px-3 py-2">
                           <span
                             className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
@@ -822,7 +834,7 @@ export const PettyCashLedgerView: React.FC = () => {
                         <td className="px-3 py-2 text-slate-600">
                           {e.projectId ? projMap.get(e.projectId)?.projectName || '—' : 'General'}
                         </td>
-                        <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(e.id), 'description')}`}>{e.description || '— missing'}</td>
+                        <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(e.id), 'description')}`} onClick={(ev) => { ev.stopPropagation(); if (completenessById.get(e.id)?.missing.some((x) => x.key === 'description')) openFix(e, 'description'); }} title="Click to fill missing detail">{e.description || '— missing'}</td>
                         <td
                           className={`px-3 py-2 text-right font-semibold tabular-nums ${
                             delta < 0 ? 'text-red-700' : 'text-teal-800'
@@ -1110,6 +1122,18 @@ export const PettyCashLedgerView: React.FC = () => {
         message={`Delete "${deleteTarget?.entryRef} — ${deleteTarget?.holderName} (${formatCurrency(deleteTarget?.amount || 0, settings)})"?`}
         confirmLabel="Delete"
       />
+      {fixRecord && (
+        <MissingDataModal
+          open
+          title="Fill missing petty cash details"
+          recordLabel={`${fixRecord.entryRef} — ${fixRecord.holderName}`}
+          missing={completenessById.get(fixRecord.id)?.missing || []}
+          initialValues={initialMissingValues(fixRecord as unknown as Record<string, unknown>, completenessById.get(fixRecord.id)?.missing || [])}
+          focusKey={fixFocusKey}
+          onClose={() => setFixRecord(null)}
+          onSave={saveFix}
+        />
+      )}
     </div>
   );
 };

@@ -15,8 +15,9 @@ import { PaymentRequestModal } from '../ui/PaymentRequestModal';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportPurchaseOrdersToExcel } from '../../services/commercialExportService';
-import { hasMissing, missingCellClass, poCompleteness, readIncompleteOnlyFlag } from '../../utils/completeness';
+import { hasMissing, missingCellClass, poCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
+import { MissingDataModal } from '../ui/MissingDataModal';
 
 type PoSortKey =
   | 'poNumber'
@@ -60,6 +61,20 @@ export const PoRegisterView: React.FC = () => {
   const [sort, setSort] = useState<SortState<PoSortKey> | null>(null);
   const [incompleteOnly, setIncompleteOnly] = useState(() => readIncompleteOnlyFlag('comm_pos'));
   const completenessById = useMemo(() => { const ids = new Set(commercialProjects.map((p) => p.id)); return new Map(purchaseOrders.map((po) => [po.id, poCompleteness(po, ids)])); }, [purchaseOrders, commercialProjects]);
+
+  const [fixRecord, setFixRecord] = useState<PurchaseOrder | null>(null);
+  const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
+  const openFix = (record: PurchaseOrder, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const saveFix = async (values: Record<string, string>) => {
+    if (!fixRecord) return [];
+    const valueBeforeGst = values.valueBeforeGst !== undefined ? Number(values.valueBeforeGst) : fixRecord.valueBeforeGst;
+    const gstRate = values.gstRate !== undefined ? Number(values.gstRate) : fixRecord.gstRate;
+    const gstAmount = Math.round((valueBeforeGst * gstRate) / 100);
+    const merged = { ...fixRecord, ...values, valueBeforeGst, gstRate, gstAmount, totalValueInclGst: valueBeforeGst + gstAmount, updatedAt: new Date().toISOString() };
+    await savePurchaseOrder(merged);
+    setFixRecord(merged);
+    return poCompleteness(merged, new Set(commercialProjects.map((p) => p.id))).missing;
+  };
   const incompleteCount = useMemo(() => Array.from(completenessById.values()).filter((c) => c.isIncomplete).length, [completenessById]);
 
   const handleSort = (key: PoSortKey) => {
@@ -348,10 +363,10 @@ export const PoRegisterView: React.FC = () => {
                   <td className="px-3 py-2">
                     <input type="checkbox" checked={selectedIds.includes(s.po.id)} onChange={() => toggleSelect(s.po.id)} />
                   </td>
-                  <td className="px-3 py-2 font-semibold text-slate-900">{s.po.poNumber}<CompletenessBadge result={completenessById.get(s.po.id)} /></td>
+                  <td className="px-3 py-2 font-semibold text-slate-900">{s.po.poNumber}<CompletenessBadge result={completenessById.get(s.po.id)} onClick={() => openFix(s.po)} /></td>
                   <td className="px-3 py-2 text-slate-600">{formatDateShort(s.po.poDate)}</td>
-                  <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(s.po.id), 'projectId')}`}>{projMap.get(s.po.projectId)?.projectName || '— missing'}</td>
-                  <td className={`px-3 py-2 text-slate-800 ${missingCellClass(completenessById.get(s.po.id), 'vendorName')}`}>{s.po.vendorName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-slate-700 ${missingCellClass(completenessById.get(s.po.id), 'projectId')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(s.po.id)?.missing.some((x) => x.key === 'projectId')) openFix(s.po, 'projectId'); }} title="Click to fill missing detail">{projMap.get(s.po.projectId)?.projectName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-slate-800 ${missingCellClass(completenessById.get(s.po.id), 'vendorName')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(s.po.id)?.missing.some((x) => x.key === 'vendorName')) openFix(s.po, 'vendorName'); }} title="Click to fill missing detail">{s.po.vendorName || '— missing'}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.valueBeforeGst, settings)}</td>
                   <td className={`px-3 py-2 text-right tabular-nums text-slate-500 ${missingCellClass(completenessById.get(s.po.id), 'gstRate')}`} title={hasMissing(completenessById.get(s.po.id), 'gstRate') ? 'GST 0% — check if exempt or missing' : undefined}>{formatCurrency(s.gstAmount, settings)}</td>
                   <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(s.totalValueInclGst, settings)}</td>
@@ -491,6 +506,19 @@ export const PoRegisterView: React.FC = () => {
         message={`Delete PO "${deleteTarget?.poNumber}"? Tip: use status "Cancelled" to preserve audit history.`}
         confirmLabel="Delete PO"
       />
+      {fixRecord && (
+        <MissingDataModal
+          open
+          title="Fill missing PO details"
+          recordLabel={`${fixRecord.poNumber} — ${fixRecord.vendorName}`}
+          missing={completenessById.get(fixRecord.id)?.missing || []}
+          initialValues={initialMissingValues(fixRecord as unknown as Record<string, unknown>, completenessById.get(fixRecord.id)?.missing || [])}
+          focusKey={fixFocusKey}
+        projects={commercialProjects}
+          onClose={() => setFixRecord(null)}
+          onSave={saveFix}
+        />
+      )}
     </div>
   );
 };
