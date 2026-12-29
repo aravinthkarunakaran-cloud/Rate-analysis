@@ -61,19 +61,22 @@ service cloud.firestore {
     }
 
     function isWorkspaceMember(workspaceId) {
+      let ws = workspaceDoc(workspaceId).data;
       return isSignedIn() && (
-        (workspaceDoc(workspaceId).data.keys().hasAny(['memberIds'])
-          && request.auth.uid in workspaceDoc(workspaceId).data.memberIds)
-        || (workspaceId == request.auth.uid
-          && workspaceDoc(workspaceId).data.ownerId == request.auth.uid)
+        (ws.keys().hasAny(['memberIds']) && request.auth.uid in ws.memberIds)
+        || (workspaceId == request.auth.uid && ws.ownerId == request.auth.uid)
       );
     }
 
     function canEditWorkspace(workspaceId) {
-      return isWorkspaceMember(workspaceId) && (
-        workspaceDoc(workspaceId).data.ownerId == request.auth.uid
-        || !('viewerIds' in workspaceDoc(workspaceId).data)
-        || !(request.auth.uid in workspaceDoc(workspaceId).data.viewerIds)
+      let ws = workspaceDoc(workspaceId).data;
+      return isSignedIn() && (
+        (ws.keys().hasAny(['memberIds']) && request.auth.uid in ws.memberIds)
+        || (workspaceId == request.auth.uid && ws.ownerId == request.auth.uid)
+      ) && (
+        ws.ownerId == request.auth.uid
+        || !('viewerIds' in ws)
+        || !(request.auth.uid in ws.viewerIds)
       );
     }
 

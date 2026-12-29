@@ -864,15 +864,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (w5.changedMaterials.length > 0) {
                     void storageRepository.saveMaterialsBulk(w5.changedMaterials).catch(() => {});
                   }
-                  void firestoreRepository
-                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
-                      materials: w5.changedMaterials,
-                      labour: [],
-                      analyses: [],
-                      customColumns: w5.changedColumns,
-                      settings: localRef.current.settings,
-                    })
-                    .catch(() => {});
+                  const isViewerUser =
+                    wsMetaRef.current &&
+                    wsMetaRef.current.ownerId !== cloudUid &&
+                    (wsMetaRef.current.viewerIds || []).includes(cloudUid);
+                  if (!isViewerUser) {
+                    void firestoreRepository
+                      .uploadDatasetBatch(
+                        wsId,
+                        cloudUid,
+                        wsMetaRef.current,
+                        {
+                          materials: w5.changedMaterials,
+                          labour: [],
+                          analyses: [],
+                          customColumns: w5.changedColumns,
+                          settings: localRef.current.settings,
+                        },
+                        { updateWorkspaceSettings: false }
+                      )
+                      .catch(() => {});
+                  }
                   return;
                 }
               }
@@ -955,15 +967,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (migrated.settingsChanged) {
                     void storageRepository.saveSettings(migrated.settings).catch(() => {});
                   }
-                  void firestoreRepository
-                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
-                      materials: [],
-                      labour: [],
-                      analyses: migrated.changedAnalyses,
-                      customColumns: [],
-                      settings: migrated.settings,
-                    })
-                    .catch(() => {});
+                  const isViewerUser =
+                    wsMetaRef.current &&
+                    wsMetaRef.current.ownerId !== cloudUid &&
+                    (wsMetaRef.current.viewerIds || []).includes(cloudUid);
+                  if (!isViewerUser) {
+                    void firestoreRepository
+                      .uploadDatasetBatch(
+                        wsId,
+                        cloudUid,
+                        wsMetaRef.current,
+                        {
+                          materials: [],
+                          labour: [],
+                          analyses: migrated.changedAnalyses,
+                          customColumns: [],
+                          settings: migrated.settings,
+                        },
+                        { updateWorkspaceSettings: migrated.settingsChanged }
+                      )
+                      .catch(() => {});
+                  }
                   return;
                 }
               }
@@ -991,15 +1015,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                       : w5Ra.analyses[0]?.id || null
                   );
                   void storageRepository.saveAnalysesBulk(w5Ra.changedAnalyses).catch(() => {});
-                  void firestoreRepository
-                    .uploadDatasetBatch(wsId, cloudUid, wsMetaRef.current, {
-                      materials: [],
-                      labour: [],
-                      analyses: w5Ra.changedAnalyses,
-                      customColumns: [],
-                      settings: localRef.current.settings,
-                    })
-                    .catch(() => {});
+                  const isViewerUser =
+                    wsMetaRef.current &&
+                    wsMetaRef.current.ownerId !== cloudUid &&
+                    (wsMetaRef.current.viewerIds || []).includes(cloudUid);
+                  if (!isViewerUser) {
+                    void firestoreRepository
+                      .uploadDatasetBatch(
+                        wsId,
+                        cloudUid,
+                        wsMetaRef.current,
+                        {
+                          materials: [],
+                          labour: [],
+                          analyses: w5Ra.changedAnalyses,
+                          customColumns: [],
+                          settings: localRef.current.settings,
+                        },
+                        { updateWorkspaceSettings: false }
+                      )
+                      .catch(() => {});
+                  }
                   return;
                 }
               }
@@ -1509,13 +1545,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
-            materials: records,
-            labour: [],
-            analyses: synced.changedAnalyses,
-            customColumns: [],
-            settings,
-          });
+          await firestoreRepository.uploadDatasetBatch(
+            wsId,
+            cloudUser.uid,
+            wsMetaRef.current,
+            {
+              materials: records,
+              labour: [],
+              analyses: synced.changedAnalyses,
+              customColumns: [],
+              settings,
+            },
+            { updateWorkspaceSettings: false }
+          );
         }
         setMaterials((prev) => {
           const map = new Map(prev.map((m) => [m.id, m]));
@@ -1748,13 +1790,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
-            materials: [],
-            labour: records,
-            analyses: synced.changedAnalyses,
-            customColumns: [],
-            settings,
-          });
+          await firestoreRepository.uploadDatasetBatch(
+            wsId,
+            cloudUser.uid,
+            wsMetaRef.current,
+            {
+              materials: [],
+              labour: records,
+              analyses: synced.changedAnalyses,
+              customColumns: [],
+              settings,
+            },
+            { updateWorkspaceSettings: false }
+          );
         }
         setLabour((prev) => {
           const map = new Map(prev.map((l) => [l.id, l]));
@@ -1962,13 +2010,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await storageRepository.saveAnalysesBulk(records);
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.uploadDatasetBatch(wsId, cloudUser.uid, wsMetaRef.current, {
-            materials: [],
-            labour: [],
-            analyses: records,
-            customColumns: [],
-            settings,
-          });
+          await firestoreRepository.uploadDatasetBatch(
+            wsId,
+            cloudUser.uid,
+            wsMetaRef.current,
+            {
+              materials: [],
+              labour: [],
+              analyses: records,
+              customColumns: [],
+              settings,
+            },
+            { updateWorkspaceSettings: false }
+          );
         }
         setAnalyses((prev) => {
           const map = new Map(prev.map((a) => [a.id, a]));

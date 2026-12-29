@@ -141,6 +141,13 @@ interface DocMetaCache {
 }
 const docMetaCache = new Map<string, DocMetaCache>();
 
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code || '';
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return code === 'permission-denied' || msg.includes('missing or insufficient permissions');
+}
+
 async function resolveDocMeta(
   path: string,
   actorUid: string
@@ -149,18 +156,29 @@ async function resolveDocMeta(
   if (cached?.createdAt && cached.ownerId) {
     return { isCreate: false, createdAt: cached.createdAt, ownerId: cached.ownerId };
   }
-  try {
-    const snap = await getDoc(doc(db, path));
-    if (snap.exists()) {
-      const d = snap.data();
-      const ts = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
-      const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
-      if (ts) docMetaCache.set(path, { createdAt: ts, ownerId });
-      return { isCreate: false, createdAt: ts, ownerId };
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const snap = await getDoc(doc(db, path));
+      if (snap.exists()) {
+        const d = snap.data();
+        const ts = d.createdAt instanceof Timestamp ? (d.createdAt as Timestamp) : undefined;
+        const ownerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : actorUid;
+        if (ts) docMetaCache.set(path, { createdAt: ts, ownerId });
+        return { isCreate: false, createdAt: ts, ownerId };
+      }
+      return { isCreate: true, ownerId: actorUid };
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleFirestoreError(err, OperationType.GET, path);
+      }
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((res) => setTimeout(res, 150 * (attempt + 1)));
+      }
     }
-  } catch {
-    // Treat as create if doc cannot be read yet (security rules still enforce)
   }
+  console.warn(`Could not read doc metadata for ${path}, falling back to create:`, lastErr);
   return { isCreate: true, ownerId: actorUid };
 }
 
@@ -196,33 +214,61 @@ async function deleteCollectionIdsBulk(
   }
 }
 
+function stripImmutableFields<T extends Record<string, unknown>>(payload: T): Record<string, unknown> {
+  const { ownerId: _o, id: _i, createdAt: _c, ...mutable } = payload;
+  void _o;
+  void _i;
+  void _c;
+  return mutable;
+}
+
 function buildWorkspacePayload(
   ownerId: string,
   memberIds: string[],
   invitedEmails: string[],
   settings: AppSettings,
   isCreate: boolean,
-  existingCreatedAt?: Timestamp
+  existingCreatedAt?: Timestamp,
+  wsMeta?: WorkspaceMeta | null
 ) {
   const uniqueMembers = Array.from(new Set([ownerId, ...memberIds])).slice(0, 50);
   const uniqueInvites = Array.from(
     new Set(invitedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean))
   ).slice(0, 50);
+  const viewerIds = Array.from(
+    new Set((wsMeta?.viewerIds || []).filter((uid) => uid && uid !== ownerId && uniqueMembers.includes(uid)))
+  ).slice(0, 50);
+  const viewerEmails = Array.from(
+    new Set(
+      (wsMeta?.viewerEmails || [])
+        .map((e) => String(e).trim().toLowerCase())
+        .filter((e) => Boolean(e) && uniqueInvites.includes(e))
+    )
+  ).slice(0, 50);
+  const memberEmails: Record<string, string> = {};
+  if (wsMeta?.memberEmails && typeof wsMeta.memberEmails === 'object') {
+    for (const [k, v] of Object.entries(wsMeta.memberEmails)) {
+      if (Object.keys(memberEmails).length >= 50) break;
+      if (k && typeof v === 'string' && v.trim()) {
+        memberEmails[k] = v.trim().toLowerCase().slice(0, 200);
+      }
+    }
+  }
 
   return {
     ownerId,
     memberIds: uniqueMembers,
     invitedEmails: uniqueInvites,
-    viewerIds: [] as string[],
-    viewerEmails: [] as string[],
-    memberEmails: {} as Record<string, string>,
+    viewerIds,
+    viewerEmails,
+    memberEmails,
     companyName: clip(settings.companyName || 'FitOutRate', 160),
     companyAddress: clip(settings.companyAddress || '', 300),
     defaultPreparedBy: clip(settings.defaultPreparedBy || '', 120),
     defaultReportTitle: clip(settings.defaultReportTitle || 'Interior Fit-Out Rate Analysis', 160),
     currencyCode: clip(settings.currencyCode || 'INR', 10),
     currencySymbol: clip(settings.currencySymbol || '₹', 10),
-    decimalPrecision: Math.min(6, Math.max(0, Math.round(settings.decimalPrecision || 2))),
+    decimalPrecision: Math.min(6, Math.max(0, Math.round(settings.decimalPrecision ?? 2))),
     includeSignatureBlock: Boolean(settings.includeSignatureBlock),
     signatureLabels: (settings.signatureLabels || ['Prepared By', 'Checked By', 'Approved By'])
       .slice(0, 5)
@@ -248,7 +294,7 @@ function buildMutableSettingsPayload(settings: AppSettings) {
     defaultReportTitle: clip(settings.defaultReportTitle || 'Interior Fit-Out Rate Analysis', 160),
     currencyCode: clip(settings.currencyCode || 'INR', 10),
     currencySymbol: clip(settings.currencySymbol || '₹', 10),
-    decimalPrecision: Math.min(6, Math.max(0, Math.round(settings.decimalPrecision || 2))),
+    decimalPrecision: Math.min(6, Math.max(0, Math.round(settings.decimalPrecision ?? 2))),
     includeSignatureBlock: Boolean(settings.includeSignatureBlock),
     signatureLabels: (settings.signatureLabels || ['Prepared By', 'Checked By', 'Approved By'])
       .slice(0, 5)
@@ -594,6 +640,14 @@ function mapPaymentRequestDoc(id: string, d: Record<string, unknown>): PaymentRe
   };
 }
 
+function sanitizeObjectList(list: unknown, maxLen: number): Array<Record<string, unknown>> {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+    .slice(0, maxLen)
+    .map((item) => stripUndefinedDeep(item));
+}
+
 function buildMaterialPayload(
   ownerId: string,
   mat: MaterialRecord,
@@ -605,17 +659,17 @@ function buildMaterialPayload(
     ownerId,
     id,
     materialCode: clip(mat.materialCode, 64),
-    name: clip(mat.name || 'Unnamed Material', 240),
+    name: clip((mat.name || '').trim() || 'Unnamed Material', 240),
     specification: clip(mat.specification, 1200),
     category: clip(mat.category, 120),
-    unit: clip(mat.unit || 'Nos', 32),
+    unit: clip((mat.unit || '').trim() || 'Nos', 32),
     baseRate: nonNeg(mat.baseRate),
     gstPercent: nonNeg(mat.gstPercent, 100),
     supplier: clip(mat.supplier, 160),
     brand: clip(mat.brand, 120),
     remarks: clip(mat.remarks, 600),
     customFields: sanitizeMap(mat.customFields),
-    rateHistory: stripUndefinedDeep((mat.rateHistory || []).slice(0, 100)),
+    rateHistory: sanitizeObjectList(mat.rateHistory, 100),
     createdAt: isCreate || !existingCreatedAt ? serverTimestamp() : existingCreatedAt,
     updatedAt: serverTimestamp(),
   };
@@ -1525,7 +1579,18 @@ export const firestoreRepository = {
             const ownerId = wsMeta?.ownerId || actorUid;
             const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [ownerId];
             const invitedEmails = wsMeta?.invitedEmails || [];
-            tx.set(ref, buildWorkspacePayload(ownerId, memberIds, invitedEmails, settings, true));
+            tx.set(
+              ref,
+              buildWorkspacePayload(
+                ownerId,
+                memberIds,
+                invitedEmails,
+                settings,
+                true,
+                undefined,
+                wsMeta
+              )
+            );
             return settings;
           }
           const d = snap.data();
@@ -2346,193 +2411,352 @@ export const firestoreRepository = {
       pettyCashEntries?: PettyCashEntry[];
       customColumns: CustomColumnDefinition[];
       settings: AppSettings;
+    },
+    options?: {
+      updateWorkspaceSettings?: boolean;
     }
   ): Promise<void> {
     const wsPath = `workspaces/${workspaceId}`;
-    try {
-      const wsInfo = await resolveDocMeta(wsPath, wsMeta?.ownerId || actorUid);
-      const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [wsInfo.ownerId];
-      const invitedEmails = wsMeta?.invitedEmails || [];
+    const shouldUpdateWorkspaceSettings = options?.updateWorkspaceSettings !== false;
 
-      // 1. Always commit the parent workspace document FIRST so Firestore security rules
-      //    (which evaluate get(/workspaces/{workspaceId}) against pre-batch state)
-      //    see the workspace and memberIds before any subcollection writes run.
-      await setDoc(
-        doc(db, wsPath),
-        buildWorkspacePayload(
-          wsInfo.ownerId,
-          memberIds,
-          invitedEmails,
-          payload.settings,
-          wsInfo.isCreate,
-          wsInfo.createdAt
-        )
-      );
-
-      // 2. Skip redundant getDoc checks on brand-new workspaces (no child docs exist yet).
-      const resolveChildMeta = (
-        path: string
-      ): Promise<{ isCreate: boolean; createdAt?: Timestamp; ownerId: string }> =>
-        wsInfo.isCreate
-          ? Promise.resolve({ isCreate: true, ownerId: actorUid })
-          : resolveDocMeta(path, actorUid);
-
-      const quotesList = payload.quotes || [];
-      const projList = payload.commercialProjects || [];
-      const poList = payload.purchaseOrders || [];
-      const payList = payload.payments || [];
-      const ocList = payload.otherCosts || [];
-      const prList = payload.paymentRequests || [];
-      const pcList = payload.pettyCashEntries || [];
-
-      const [matMeta, labMeta, raMeta, qMeta, pMeta, poMeta, payMeta, ocMeta, prMeta, pcMeta, ccMeta] =
-        await Promise.all([
-          Promise.all(
-            payload.materials.map((m) => resolveChildMeta(`${wsPath}/materials/${safeId(m.id)}`))
-          ),
-          Promise.all(
-            payload.labour.map((l) => resolveChildMeta(`${wsPath}/labour/${safeId(l.id)}`))
-          ),
-          Promise.all(
-            payload.analyses.map((a) => resolveChildMeta(`${wsPath}/analyses/${safeId(a.id)}`))
-          ),
-          Promise.all(
-            quotesList.map((q) => resolveChildMeta(`${wsPath}/quotes/${safeId(q.id)}`))
-          ),
-          Promise.all(
-            projList.map((x) => resolveChildMeta(`${wsPath}/commercialProjects/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            poList.map((x) => resolveChildMeta(`${wsPath}/purchaseOrders/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            payList.map((x) => resolveChildMeta(`${wsPath}/payments/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            ocList.map((x) => resolveChildMeta(`${wsPath}/otherCosts/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            prList.map((x) => resolveChildMeta(`${wsPath}/paymentRequests/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            pcList.map((x) => resolveChildMeta(`${wsPath}/pettyCashEntries/${safeId(x.id)}`))
-          ),
-          Promise.all(
-            payload.customColumns.map((c) =>
-              resolveChildMeta(`${wsPath}/customColumns/${safeId(c.id)}`)
-            )
-          ),
-        ]);
-
-      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-
-      payload.materials.forEach((m, idx) => {
-        const meta = matMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'materials', safeId(m.id)),
-            buildMaterialPayload(meta.ownerId, m, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      payload.labour.forEach((l, idx) => {
-        const meta = labMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'labour', safeId(l.id)),
-            buildLabourPayload(meta.ownerId, l, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      payload.analyses.forEach((a, idx) => {
-        const meta = raMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'analyses', safeId(a.id)),
-            buildAnalysisPayload(meta.ownerId, a, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      quotesList.forEach((q, idx) => {
-        const meta = qMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'quotes', safeId(q.id)),
-            buildQuotePayload(meta.ownerId, q, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      projList.forEach((x, idx) => {
-        const meta = pMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'commercialProjects', safeId(x.id)),
-            buildCommercialProjectPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      poList.forEach((x, idx) => {
-        const meta = poMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'purchaseOrders', safeId(x.id)),
-            buildPurchaseOrderPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      payList.forEach((x, idx) => {
-        const meta = payMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'payments', safeId(x.id)),
-            buildPaymentPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      ocList.forEach((x, idx) => {
-        const meta = ocMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'otherCosts', safeId(x.id)),
-            buildOtherCostPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      prList.forEach((x, idx) => {
-        const meta = prMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'paymentRequests', safeId(x.id)),
-            buildPaymentRequestPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      pcList.forEach((x, idx) => {
-        const meta = pcMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'pettyCashEntries', safeId(x.id)),
-            buildPettyCashPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-      payload.customColumns.forEach((c, idx) => {
-        const meta = ccMeta[idx];
-        ops.push((b) =>
-          b.set(
-            doc(db, wsPath, 'customColumns', safeId(c.id)),
-            buildCustomColumnPayload(meta.ownerId, c, meta.isCreate, meta.createdAt)
-          )
-        );
-      });
-
-      for (let i = 0; i < ops.length; i += 400) {
-        const batch = writeBatch(db);
-        ops.slice(i, i + 400).forEach((fn) => fn(batch));
-        await batch.commit();
+    // 1. Check whether the parent workspace doc exists WITHOUT silently misclassifying
+    //    existing docs as creates on transient read errors.
+    let wsExists = false;
+    let wsOwnerId = wsMeta?.ownerId || actorUid;
+    let wsCreatedAt: Timestamp | undefined;
+    const cachedWs = docMetaCache.get(wsPath);
+    if (cachedWs?.createdAt && cachedWs.ownerId) {
+      wsExists = true;
+      wsOwnerId = cachedWs.ownerId;
+      wsCreatedAt = cachedWs.createdAt;
+    } else {
+      try {
+        const wsSnap = await getDoc(doc(db, wsPath));
+        if (wsSnap.exists()) {
+          const d = wsSnap.data();
+          wsExists = true;
+          wsOwnerId = typeof d.ownerId === 'string' && d.ownerId ? d.ownerId : wsOwnerId;
+          if (d.createdAt instanceof Timestamp) {
+            wsCreatedAt = d.createdAt;
+            docMetaCache.set(wsPath, { createdAt: wsCreatedAt, ownerId: wsOwnerId });
+          }
+        }
+      } catch (readErr) {
+        // If wsMeta indicates the workspace already exists, avoid sending a blind create setDoc
+        if (wsMeta?.workspaceId === workspaceId && wsMeta.ownerId) {
+          wsExists = true;
+        } else {
+          handleFirestoreError(readErr, OperationType.GET, wsPath);
+        }
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, wsPath);
+    }
+
+    const memberIds = wsMeta?.memberIds?.length ? wsMeta.memberIds : [wsOwnerId];
+    const invitedEmails = wsMeta?.invitedEmails || [];
+
+    // 2. Always commit a brand-new parent workspace FIRST so Firestore security rules
+    //    (which evaluate get(/workspaces/{workspaceId}) against pre-batch state)
+    //    see the workspace and memberIds before any subcollection writes run.
+    //    When the workspace ALREADY exists, use updateDoc with mutable settings keys only
+    //    so RBAC fields (memberIds, invitedEmails, viewerIds, viewerEmails, memberEmails)
+    //    and immutable createdAt/ownerId are never wiped or rejected.
+    if (!wsExists) {
+      try {
+        await setDoc(
+          doc(db, wsPath),
+          buildWorkspacePayload(
+            wsOwnerId,
+            memberIds,
+            invitedEmails,
+            payload.settings,
+            true,
+            undefined,
+            wsMeta
+          )
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, wsPath);
+      }
+    } else if (shouldUpdateWorkspaceSettings) {
+      try {
+        await updateDoc(doc(db, wsPath), buildMutableSettingsPayload(payload.settings));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, wsPath);
+      }
+    }
+
+    // 3. Resolve existing metadata for child documents in bounded chunks (40 at a time)
+    //    so large datasets (~2,000 rows) never overwhelm Firestore with parallel getDocs.
+    const quotesList = payload.quotes || [];
+    const projList = payload.commercialProjects || [];
+    const poList = payload.purchaseOrders || [];
+    const payList = payload.payments || [];
+    const ocList = payload.otherCosts || [];
+    const prList = payload.paymentRequests || [];
+    const pcList = payload.pettyCashEntries || [];
+
+    const resolveChildren = (
+      collectionName: string,
+      ids: string[]
+    ): Promise<Array<{ isCreate: boolean; createdAt?: Timestamp; ownerId: string }>> => {
+      if (ids.length === 0) return Promise.resolve([]);
+      if (!wsExists) {
+        return Promise.resolve(ids.map(() => ({ isCreate: true, ownerId: actorUid })));
+      }
+      return resolveDocMetasChunked(
+        ids.map((id) => `${wsPath}/${collectionName}/${safeId(id)}`),
+        actorUid
+      );
+    };
+
+    const matMeta = await resolveChildren('materials', payload.materials.map((m) => m.id));
+    const labMeta = await resolveChildren('labour', payload.labour.map((l) => l.id));
+    const raMeta = await resolveChildren('analyses', payload.analyses.map((a) => a.id));
+    const qMeta = await resolveChildren('quotes', quotesList.map((q) => q.id));
+    const pMeta = await resolveChildren('commercialProjects', projList.map((x) => x.id));
+    const poMeta = await resolveChildren('purchaseOrders', poList.map((x) => x.id));
+    const payMeta = await resolveChildren('payments', payList.map((x) => x.id));
+    const ocMeta = await resolveChildren('otherCosts', ocList.map((x) => x.id));
+    const prMeta = await resolveChildren('paymentRequests', prList.map((x) => x.id));
+    const pcMeta = await resolveChildren('pettyCashEntries', pcList.map((x) => x.id));
+    const ccMeta = await resolveChildren('customColumns', payload.customColumns.map((c) => c.id));
+
+    interface BatchOp {
+      collection: string;
+      docPath: string;
+      isCreate: boolean;
+      ref: ReturnType<typeof doc>;
+      fullPayload: Record<string, unknown>;
+      apply: (batch: ReturnType<typeof writeBatch>) => void;
+    }
+
+    const ops: BatchOp[] = [];
+
+    const enqueue = <T extends Record<string, unknown>>(
+      collectionName: string,
+      rawId: string,
+      meta: { isCreate: boolean; createdAt?: Timestamp; ownerId: string },
+      fullPayload: T
+    ) => {
+      const sid = safeId(rawId);
+      const docPath = `${wsPath}/${collectionName}/${sid}`;
+      const ref = doc(db, wsPath, collectionName, sid);
+      ops.push({
+        collection: collectionName,
+        docPath,
+        isCreate: meta.isCreate,
+        ref,
+        fullPayload,
+        apply: (b) => {
+          if (meta.isCreate) {
+            b.set(ref, fullPayload);
+          } else {
+            // Strip immutable ownerId, id, and createdAt so update rules always pass
+            b.update(ref, stripImmutableFields(fullPayload));
+          }
+        },
+      });
+    };
+
+    payload.materials.forEach((m, idx) => {
+      const meta = matMeta[idx];
+      enqueue('materials', m.id, meta, buildMaterialPayload(meta.ownerId, m, meta.isCreate, meta.createdAt));
+    });
+    payload.labour.forEach((l, idx) => {
+      const meta = labMeta[idx];
+      enqueue('labour', l.id, meta, buildLabourPayload(meta.ownerId, l, meta.isCreate, meta.createdAt));
+    });
+    payload.analyses.forEach((a, idx) => {
+      const meta = raMeta[idx];
+      enqueue('analyses', a.id, meta, buildAnalysisPayload(meta.ownerId, a, meta.isCreate, meta.createdAt));
+    });
+    quotesList.forEach((q, idx) => {
+      const meta = qMeta[idx];
+      enqueue('quotes', q.id, meta, buildQuotePayload(meta.ownerId, q, meta.isCreate, meta.createdAt));
+    });
+    projList.forEach((x, idx) => {
+      const meta = pMeta[idx];
+      enqueue(
+        'commercialProjects',
+        x.id,
+        meta,
+        buildCommercialProjectPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+      );
+    });
+    poList.forEach((x, idx) => {
+      const meta = poMeta[idx];
+      enqueue(
+        'purchaseOrders',
+        x.id,
+        meta,
+        buildPurchaseOrderPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+      );
+    });
+    payList.forEach((x, idx) => {
+      const meta = payMeta[idx];
+      enqueue('payments', x.id, meta, buildPaymentPayload(meta.ownerId, x, meta.isCreate, meta.createdAt));
+    });
+    ocList.forEach((x, idx) => {
+      const meta = ocMeta[idx];
+      enqueue('otherCosts', x.id, meta, buildOtherCostPayload(meta.ownerId, x, meta.isCreate, meta.createdAt));
+    });
+    prList.forEach((x, idx) => {
+      const meta = prMeta[idx];
+      enqueue(
+        'paymentRequests',
+        x.id,
+        meta,
+        buildPaymentRequestPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+      );
+    });
+    pcList.forEach((x, idx) => {
+      const meta = pcMeta[idx];
+      enqueue(
+        'pettyCashEntries',
+        x.id,
+        meta,
+        buildPettyCashPayload(meta.ownerId, x, meta.isCreate, meta.createdAt)
+      );
+    });
+    payload.customColumns.forEach((c, idx) => {
+      const meta = ccMeta[idx];
+      enqueue(
+        'customColumns',
+        c.id,
+        meta,
+        buildCustomColumnPayload(meta.ownerId, c, meta.isCreate, meta.createdAt)
+      );
+    });
+
+    // Helper that heals a single failing op if its create/update classification was stale
+    // or pinpoints the exact offending document path and keys.
+    const commitSingleWithHeal = async (op: BatchOp): Promise<void> => {
+      try {
+        if (op.isCreate) {
+          await setDoc(op.ref, op.fullPayload);
+        } else {
+          await updateDoc(op.ref, stripImmutableFields(op.fullPayload));
+        }
+      } catch (err) {
+        if (isPermissionDeniedError(err)) {
+          // Double-check live doc state once: if a doc actually existed when we tried setDoc,
+          // retry strictly as updateDoc (preserving immutable ownerId/id/createdAt).
+          try {
+            const liveSnap = await getDoc(op.ref);
+            if (liveSnap.exists() && op.isCreate) {
+              const d = liveSnap.data();
+              if (d.createdAt instanceof Timestamp) {
+                docMetaCache.set(op.docPath, {
+                  createdAt: d.createdAt,
+                  ownerId: typeof d.ownerId === 'string' ? d.ownerId : actorUid,
+                });
+              }
+              await updateDoc(op.ref, stripImmutableFields(op.fullPayload));
+              return;
+            }
+          } catch {
+            // Fall through to report original error with exact path
+          }
+          handleFirestoreError(
+            err,
+            op.isCreate ? OperationType.CREATE : OperationType.UPDATE,
+            `${op.docPath} (op=${op.isCreate ? 'create' : 'update'}, ownerId=${String(op.fullPayload.ownerId ?? '')})`
+          );
+        }
+        handleFirestoreError(err, op.isCreate ? OperationType.CREATE : OperationType.UPDATE, op.docPath);
+      }
+    };
+
+    const isolateAndCommit = async (slice: BatchOp[]): Promise<void> => {
+      if (slice.length === 0) return;
+      if (slice.length === 1) {
+        await commitSingleWithHeal(slice[0]);
+        return;
+      }
+      const batch = writeBatch(db);
+      slice.forEach((op) => op.apply(batch));
+      try {
+        await batch.commit();
+      } catch (err) {
+        if (isPermissionDeniedError(err)) {
+          const mid = Math.ceil(slice.length / 2);
+          await isolateAndCommit(slice.slice(0, mid));
+          await isolateAndCommit(slice.slice(mid));
+          return;
+        }
+        const collections = Array.from(new Set(slice.map((op) => op.collection))).join(',');
+        handleFirestoreError(err, OperationType.WRITE, `${wsPath}/[${collections}] (${slice.length} docs)`);
+      }
+    };
+
+    // Start fast (200 docs/batch). If Firestore enforces its 20-get() rule limit on batched writes,
+    // a 10-doc probe succeeds and we switch cleanly to 10-doc batches (4 in parallel per wave).
+    // If a 10-doc batch also fails with permission-denied, binary-split to isolate/heal the exact doc.
+    const SMALL_BATCH_SIZE = 10;
+    let effectiveBatchSize = 200;
+    let cursor = 0;
+
+    while (cursor < ops.length) {
+      if (effectiveBatchSize === SMALL_BATCH_SIZE) {
+        const wave: BatchOp[][] = [];
+        for (let w = 0; w < 4 && cursor < ops.length; w++) {
+          wave.push(ops.slice(cursor, cursor + SMALL_BATCH_SIZE));
+          cursor += SMALL_BATCH_SIZE;
+        }
+        await Promise.all(
+          wave.map(async (chunk) => {
+            const batch = writeBatch(db);
+            chunk.forEach((op) => op.apply(batch));
+            try {
+              await batch.commit();
+            } catch (err) {
+              if (isPermissionDeniedError(err)) {
+                await isolateAndCommit(chunk);
+                return;
+              }
+              const collections = Array.from(new Set(chunk.map((op) => op.collection))).join(',');
+              handleFirestoreError(err, OperationType.WRITE, `${wsPath}/[${collections}] (${chunk.length} docs)`);
+            }
+          })
+        );
+        continue;
+      }
+
+      const slice = ops.slice(cursor, cursor + effectiveBatchSize);
+      const batch = writeBatch(db);
+      slice.forEach((op) => op.apply(batch));
+      try {
+        await batch.commit();
+        cursor += slice.length;
+      } catch (err) {
+        if (!isPermissionDeniedError(err)) {
+          const collections = Array.from(new Set(slice.map((op) => op.collection))).join(',');
+          handleFirestoreError(err, OperationType.WRITE, `${wsPath}/[${collections}] (${slice.length} docs)`);
+        }
+        // Probe first 10 docs to distinguish 20-get() batch limit from an invalid document.
+        const probeSize = Math.min(SMALL_BATCH_SIZE, slice.length);
+        const probeSlice = slice.slice(0, probeSize);
+        const probeBatch = writeBatch(db);
+        probeSlice.forEach((op) => op.apply(probeBatch));
+        try {
+          await probeBatch.commit();
+          // Probe succeeded! Firestore hit the per-batch rule get() limit -> switch to 10-doc batches.
+          effectiveBatchSize = SMALL_BATCH_SIZE;
+          cursor += probeSlice.length;
+        } catch (probeErr) {
+          if (isPermissionDeniedError(probeErr)) {
+            await isolateAndCommit(probeSlice);
+            cursor += probeSlice.length;
+          } else {
+            const collections = Array.from(new Set(probeSlice.map((op) => op.collection))).join(',');
+            handleFirestoreError(
+              probeErr,
+              OperationType.WRITE,
+              `${wsPath}/[${collections}] (${probeSlice.length} docs)`
+            );
+          }
+        }
+      }
     }
   },
 };
