@@ -138,7 +138,9 @@ export const MissingDataModal: React.FC<MissingDataModalProps> = ({
         min={type === 'number' ? '0' : undefined}
         step={type === 'number' ? 'any' : undefined}
         className={inputClass}
-        placeholder={`Enter ${field.label.toLowerCase()}`}
+        placeholder={field.key === 'transactionRef'
+          ? (field.label.startsWith('Cash') ? 'Enter cash receipt number' : 'Enter UTR')
+          : `Enter ${field.label.toLowerCase()}`}
         value={values[field.key] || ''}
         onChange={(e) => set(field.key, e.target.value)} />
     );

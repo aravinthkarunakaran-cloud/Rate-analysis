@@ -85,8 +85,18 @@ export const paymentCompleteness = (p: PaymentRecord, projectIds: Set<string>): 
       severity: NON_PO_CATEGORIES.has(p.category) ? 'amber' : 'red',
     });
   }
-  if (p.method !== 'Cash' && blank(p.transactionRef)) {
-    missing.push({ key: 'transactionRef', label: 'UTR / transaction ref', severity: 'amber' });
+  if (blank(p.transactionRef)) {
+    // Cash payments need a cash receipt number; bank/UPI/cheque need the UTR.
+    // Both save into transactionRef (zero schema change). PAY-FIX imports flag
+    // paid-without-UTR rows in remarks — those always surface as UTR missed.
+    const utrMissed = /UTR_MISSED/i.test(p.remarks || '');
+    missing.push({
+      key: 'transactionRef',
+      label: p.method === 'Cash' && !utrMissed
+        ? 'Cash receipt no. missing'
+        : 'UTR missed — enter UTR',
+      severity: 'amber',
+    });
   }
   if (blank(p.description)) missing.push({ key: 'description', label: 'Description', severity: 'amber' });
   return build(missing);

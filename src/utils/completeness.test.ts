@@ -43,6 +43,23 @@ assert.equal(
   0
 ); // legitimately non-PO -> amber
 
+// Cash vs UTR warnings: both amber, both save to transactionRef.
+const cashMissing = paymentCompleteness({ ...payment, method: 'Cash' as const }, projectIds).missing;
+assert.equal(cashMissing.find((m) => m.key === 'transactionRef')?.label, 'Cash receipt no. missing');
+const utrMissing = paymentCompleteness(payment, projectIds).missing;
+assert.equal(utrMissing.find((m) => m.key === 'transactionRef')?.label, 'UTR missed — enter UTR');
+// PAY-FIX UTR_MISSED remarks surface even on cash-method rows.
+const flagged = paymentCompleteness(
+  { ...payment, method: 'Cash' as const, remarks: 'PAY-FIX UTR_MISSED' }, projectIds,
+).missing;
+assert.equal(flagged.find((m) => m.key === 'transactionRef')?.label, 'UTR missed — enter UTR');
+// Filled ref clears the warning.
+assert.equal(
+  paymentCompleteness({ ...payment, transactionRef: 'UTR123' }, projectIds)
+    .missing.some((m) => m.key === 'transactionRef'),
+  false,
+);
+
 const summary = summarize([po, { ...po, id: 'po2', gstRate: 18, requiredPaymentDate: '2026-02-01' }], (r) =>
   poCompleteness(r, projectIds)
 );
