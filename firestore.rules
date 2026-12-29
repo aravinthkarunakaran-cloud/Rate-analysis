@@ -367,7 +367,7 @@ service cloud.firestore {
         && data.targetBudget is number && data.targetBudget >= 0
         && isValidOptionalString(data, 'startDate', 32)
         && isValidOptionalString(data, 'expectedCompletionDate', 32)
-        && data.status in ['Active', 'On Hold', 'Completed']
+        && data.status in ['Active', 'On Hold', 'Completed', 'Closed']
         && (!('costBasisOverride' in data) || data.costBasisOverride in ['', 'excl_gst', 'incl_gst'])
         && isValidOptionalString(data, 'remarks', 2000)
         && (!('customFields' in data) || data.customFields is map)

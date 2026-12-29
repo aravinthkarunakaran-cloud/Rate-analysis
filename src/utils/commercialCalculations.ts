@@ -18,7 +18,7 @@ import type {
   PurchaseOrderStatus,
 } from '../types/index.ts';
 
-export const PROJECT_STATUSES: CommercialProjectStatus[] = ['Active', 'On Hold', 'Completed'];
+export const PROJECT_STATUSES: CommercialProjectStatus[] = ['Active', 'On Hold', 'Completed', 'Closed'];
 
 export const PO_STATUSES: PurchaseOrderStatus[] = [
   'Open',

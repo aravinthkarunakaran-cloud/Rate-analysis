@@ -388,7 +388,7 @@ function finiteNum(value: unknown): number {
 }
 
 function mapCommercialProjectDoc(id: string, d: Record<string, unknown>): CommercialProject {
-  const validStatus = ['Active', 'On Hold', 'Completed'];
+  const validStatus = ['Active', 'On Hold', 'Completed', 'Closed'];
   const override = d.costBasisOverride;
   return {
     id,
@@ -723,7 +723,7 @@ function buildCommercialProjectPayload(
   existingCreatedAt?: Timestamp
 ) {
   const id = safeId(p.id);
-  const validStatus = ['Active', 'On Hold', 'Completed'];
+  const validStatus = ['Active', 'On Hold', 'Completed', 'Closed'];
   return {
     ownerId,
     id,

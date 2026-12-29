@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, FileText, Plus, ReceiptText } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, FileText, Plus, ReceiptText, XCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { CommercialProject, MarginBasisMode } from '../../types';
+import type { CommercialProject, CommercialProjectStatus, MarginBasisMode } from '../../types';
 import {
   computeProjectCommercials,
   getPaymentAllocationSum,
   isOtherCostIncludedInMargin,
   MARGIN_MODE_OPTIONS,
 } from '../../utils/commercialCalculations';
-import { formatCurrency, formatDateShort } from '../../utils/formatters';
+import { formatCurrency, formatDateShort, nowIso } from '../../utils/formatters';
 import { exportProjectCommercialSummaryPdf } from '../../services/commercialPdfService';
 import { PaymentRequestModal } from './PaymentRequestModal';
 
@@ -34,7 +34,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
     paymentRequests,
     settings,
     setRoute,
+    saveCommercialProject,
   } = useApp();
+
+  const handleToggleStatus = async () => {
+    const nextStatus: CommercialProjectStatus = project.status === 'Closed' ? 'Active' : 'Closed';
+    await saveCommercialProject({ ...project, status: nextStatus, updatedAt: nowIso() });
+  };
 
   const [tab, setTab] = useState<DetailTab>('overview');
   const [marginMode, setMarginMode] = useState<MarginBasisMode>('po_plus_additional');
@@ -93,7 +99,17 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-teal-700">{project.projectCode}</span>
               <h1 className="text-lg font-bold text-slate-900">{project.projectName}</h1>
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+              <span
+                className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                  project.status === 'Active'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : project.status === 'On Hold'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : project.status === 'Completed'
+                        ? 'border-sky-200 bg-sky-50 text-sky-800'
+                        : 'border-slate-300 bg-slate-200 text-slate-700'
+                }`}
+              >
                 {project.status}
               </span>
             </div>
@@ -103,6 +119,25 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleStatus()}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+              project.status === 'Closed'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {project.status === 'Closed' ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" /> Reopen Active
+              </>
+            ) : (
+              <>
+                <XCircle className="h-3.5 w-3.5" /> Mark Closed
+              </>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => {

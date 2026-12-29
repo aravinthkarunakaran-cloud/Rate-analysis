@@ -309,7 +309,7 @@ export type GstCostBasis = 'excl_gst' | 'incl_gst';
 
 export type MarginBasisMode = 'po_only' | 'po_plus_additional' | 'budget_based';
 
-export type CommercialProjectStatus = 'Active' | 'On Hold' | 'Completed';
+export type CommercialProjectStatus = 'Active' | 'On Hold' | 'Completed' | 'Closed';
 
 export interface CommercialProject {
   id: string; // Stable internal ID

@@ -168,7 +168,7 @@
         "targetBudget": { "type": "number" },
         "startDate": { "type": "string", "maxLength": 32 },
         "expectedCompletionDate": { "type": "string", "maxLength": 32 },
-        "status": { "type": "string", "enum": ["Active", "On Hold", "Completed"] },
+        "status": { "type": "string", "enum": ["Active", "On Hold", "Completed", "Closed"] },
         "costBasisOverride": { "type": "string", "enum": ["", "excl_gst", "incl_gst"] },
         "remarks": { "type": "string", "maxLength": 2000 },
         "customFields": { "type": "object" },
