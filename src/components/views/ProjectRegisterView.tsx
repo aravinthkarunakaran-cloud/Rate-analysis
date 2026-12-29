@@ -85,7 +85,11 @@ export const ProjectRegisterView: React.FC = () => {
 
   const handleToggleActiveClosed = async (p: CommercialProject) => {
     const nextStatus: CommercialProjectStatus = p.status === 'Closed' ? 'Active' : 'Closed';
-    await saveCommercialProject({ ...p, status: nextStatus, updatedAt: nowIso() });
+    try {
+      await saveCommercialProject({ ...p, status: nextStatus, updatedAt: nowIso() });
+    } catch {
+      // Cloud sync error toast already shown by AppContext
+    }
   };
 
   const getStatusBadgeClass = (st: CommercialProjectStatus): string => {
@@ -240,8 +244,12 @@ export const ProjectRegisterView: React.FC = () => {
       createdAt: editing?.createdAt || ts,
       updatedAt: ts,
     };
-    await saveCommercialProject(record);
-    setModalOpen(false);
+    try {
+      await saveCommercialProject(record);
+      setModalOpen(false);
+    } catch {
+      // Cloud sync error toast already shown by AppContext
+    }
   };
 
   const revisedPreview = Math.max(0, safeNum(awardedValue)) + safeNum(approvedVariationValue);

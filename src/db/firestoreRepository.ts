@@ -1884,6 +1884,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Commercial project cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -1920,6 +1921,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Commercial project delete notice:', error);
+      throw error;
     }
   },
 
@@ -1946,6 +1948,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Purchase order cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -1982,6 +1985,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Purchase order delete notice:', error);
+      throw error;
     }
   },
 
@@ -2008,6 +2012,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Payment cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -2044,6 +2049,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Payment delete notice:', error);
+      throw error;
     }
   },
 
@@ -2070,6 +2076,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Other cost cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -2106,6 +2113,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Other cost delete notice:', error);
+      throw error;
     }
   },
 
@@ -2132,6 +2140,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Payment request cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -2155,6 +2164,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Payment requests bulk sync notice:', error);
+      throw error;
     }
   },
 
@@ -2166,6 +2176,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Payment request delete notice:', error);
+      throw error;
     }
   },
 
@@ -2183,6 +2194,7 @@ export const firestoreRepository = {
       }
     } catch (error) {
       console.warn('Petty cash cloud sync notice:', error);
+      throw error;
     }
   },
 
@@ -2219,6 +2231,7 @@ export const firestoreRepository = {
       docMetaCache.delete(path);
     } catch (error) {
       console.warn('Petty cash delete notice:', error);
+      throw error;
     }
   },
 

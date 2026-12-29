@@ -336,6 +336,7 @@ export const CommercialDashboardView: React.FC = () => {
       <CommercialMasterImportModal
         open={masterImportOpen}
         autoLoadAttached={autoLoadMasterCsv}
+        onOpenDuplicates={() => setDuplicatesOpen(true)}
         onClose={() => {
           setMasterImportOpen(false);
           setAutoLoadMasterCsv(false);

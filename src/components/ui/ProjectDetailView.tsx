@@ -39,7 +39,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
 
   const handleToggleStatus = async () => {
     const nextStatus: CommercialProjectStatus = project.status === 'Closed' ? 'Active' : 'Closed';
-    await saveCommercialProject({ ...project, status: nextStatus, updatedAt: nowIso() });
+    try {
+      await saveCommercialProject({ ...project, status: nextStatus, updatedAt: nowIso() });
+    } catch {
+      // Cloud sync error toast already shown by AppContext
+    }
   };
 
   const [tab, setTab] = useState<DetailTab>('overview');
