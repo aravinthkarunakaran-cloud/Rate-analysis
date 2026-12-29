@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Info, Plus, RotateCcw } from 'lucide-react';
+import { Info, Plus, RotateCcw, Upload } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { CommercialProjectStatus, GstCostBasis, MarginBasisMode } from '../../types';
 import {
@@ -11,6 +11,7 @@ import {
 import { formatCurrency } from '../../utils/formatters';
 import { CommercialCharts } from '../ui/CommercialCharts';
 import { PaymentRequestModal } from '../ui/PaymentRequestModal';
+import { CommercialMasterImportModal } from '../ui/CommercialMasterImportModal';
 
 export const CommercialDashboardView: React.FC = () => {
   const {
@@ -33,6 +34,7 @@ export const CommercialDashboardView: React.FC = () => {
     settings.defaultCommercialCostBasis || 'excl_gst'
   );
   const [prModalOpen, setPrModalOpen] = useState(false);
+  const [masterImportOpen, setMasterImportOpen] = useState(false);
 
   const vendorOptions = useMemo(() => {
     const s = new Set<string>();
@@ -129,6 +131,13 @@ export const CommercialDashboardView: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMasterImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100"
+          >
+            <Upload className="h-3.5 w-3.5" /> CSV Template & Import
+          </button>
           <button
             type="button"
             onClick={() => setRoute('comm_projects')}
@@ -257,6 +266,11 @@ export const CommercialDashboardView: React.FC = () => {
       <PaymentRequestModal
         open={prModalOpen}
         onClose={() => setPrModalOpen(false)}
+      />
+
+      <CommercialMasterImportModal
+        open={masterImportOpen}
+        onClose={() => setMasterImportOpen(false)}
       />
     </div>
   );

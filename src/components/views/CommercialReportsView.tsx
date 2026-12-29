@@ -12,6 +12,11 @@ import {
 } from '../../services/commercialExportService';
 import { exportProjectCommercialSummaryPdf } from '../../services/commercialPdfService';
 import { CommercialImportModal } from '../ui/CommercialImportModal';
+import { CommercialMasterImportModal } from '../ui/CommercialMasterImportModal';
+import {
+  downloadCommercialMasterCsvTemplate,
+  downloadCommercialMasterExcelTemplate,
+} from '../../services/commercialMasterImportService';
 
 export const CommercialReportsView: React.FC = () => {
   const {
@@ -27,6 +32,7 @@ export const CommercialReportsView: React.FC = () => {
   } = useApp();
 
   const [importEntity, setImportEntity] = useState<CommercialImportEntity | null>(null);
+  const [masterImportOpen, setMasterImportOpen] = useState(false);
   const [pdfProjectId, setPdfProjectId] = useState(commercialProjects[0]?.id || '');
 
   const defaultCostBasis = settings.defaultCommercialCostBasis || 'excl_gst';
@@ -207,9 +213,46 @@ export const CommercialReportsView: React.FC = () => {
         </div>
       </div>
 
+      {/* Unified Master CSV Template & Import */}
+      <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              All-in-One Commercial Master CSV Template & Upload
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Fill one CSV or Excel sheet to upload <strong>Projects, POs, Payments, Other Costs, and Petty Cash</strong> together with automatic project & PO cross-linking.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => downloadCommercialMasterCsvTemplate(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" /> CSV Template
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadCommercialMasterExcelTemplate(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" /> Excel Template
+            </button>
+            <button
+              type="button"
+              onClick={() => setMasterImportOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+            >
+              <Upload className="h-3.5 w-3.5" /> Upload Master CSV
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Spreadsheet Imports */}
       <div className="rounded-lg border border-slate-200 bg-white p-4">
-        <h2 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-600">Mapped Excel / CSV Imports</h2>
+        <h2 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-600">Individual Register Imports (Excel / CSV)</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {([
             { id: 'projects', label: 'Import Projects' },
@@ -236,6 +279,11 @@ export const CommercialReportsView: React.FC = () => {
           entity={importEntity}
         />
       )}
+
+      <CommercialMasterImportModal
+        open={masterImportOpen}
+        onClose={() => setMasterImportOpen(false)}
+      />
     </div>
   );
 };

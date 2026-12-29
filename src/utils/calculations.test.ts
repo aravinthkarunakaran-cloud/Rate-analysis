@@ -45,6 +45,13 @@ import {
   incrementRevision,
 } from './formatters.ts';
 import { parseBulkAnalysesFromSpreadsheet } from '../services/excelService.ts';
+import {
+  buildCommercialMasterImportPlan,
+  buildMasterCsvTemplateString,
+  MASTER_CSV_HEADERS,
+  MASTER_CSV_SAMPLE_ROWS,
+  normalizeMasterRecordType,
+} from '../services/commercialMasterImportService.ts';
 import { validateBackupPayload } from '../db/database.ts';
 import {
   buildNonPoPaymentRequestLine,
@@ -2267,5 +2274,82 @@ assert.equal(mixMeta.typeSummary, '2 PO · 1 Without PO');
 // Stale detector skips Without-PO line cleanly
 assert.equal(detectStalePaymentRequest(mixPrRecord, [mixPoA, mixPoB], mixPayments, []).isStale, false);
 
-console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, and backup tests passed.');
+// 35. Unified Master Commercial CSV template parsing & cross-linking across all 5 registers (even reversed row order)
+assert.equal(MASTER_CSV_HEADERS.length, 25);
+assert.equal(MASTER_CSV_SAMPLE_ROWS.length, 5);
+const sampleCsvText = buildMasterCsvTemplateString(true);
+assert.match(sampleCsvText, /Record Type,Ref Code,Date,Project Code/);
+assert.equal(normalizeMasterRecordType('OTHER_COST'), 'other_cost');
+assert.equal(normalizeMasterRecordType('petty cash'), 'petty_cash');
+assert.equal(normalizeMasterRecordType('Purchase Order'), 'po');
+
+const masterRowObjects = [...MASTER_CSV_SAMPLE_ROWS]
+  .reverse() // Intentionally reversed: PETTY CASH -> OTHER COST -> PAYMENT -> PO -> PROJECT
+  .map((arr) => {
+    const obj: Record<string, unknown> = {};
+    MASTER_CSV_HEADERS.forEach((h, idx) => {
+      obj[h] = arr[idx] ?? '';
+    });
+    return obj;
+  });
+masterRowObjects.push({ 'Record Type': 'INVALID_TYPE', Description: 'Should flag error' });
+
+const masterPlan = buildCommercialMasterImportPlan(masterRowObjects, {
+  projects: [],
+  purchaseOrders: [],
+  payments: [],
+  otherCosts: [],
+  pettyCashEntries: [],
+});
+assert.equal(masterPlan.projects.length, 1);
+assert.equal(masterPlan.pos.length, 1);
+assert.equal(masterPlan.payments.length, 1);
+assert.equal(masterPlan.otherCosts.length, 1);
+assert.equal(masterPlan.pettyCash.length, 1);
+assert.equal(masterPlan.unknownRows.length, 1);
+assert.equal(masterPlan.totalErrors, 1); // Only the INVALID_TYPE row
+
+const impProj = masterPlan.projects[0].record;
+const impPo = masterPlan.pos[0].record;
+const impPay = masterPlan.payments[0].record;
+const impCost = masterPlan.otherCosts[0].record;
+const impPc = masterPlan.pettyCash[0].record;
+
+assert.equal(impPo.projectId, impProj.id);
+assert.equal(impPo.gstAmount, 72000);
+assert.equal(impPo.totalValueInclGst, 472000);
+assert.equal(impPay.projectId, impProj.id);
+assert.equal(impPay.status, 'Posted');
+assert.equal(impPay.allocations[0]?.poId, impPo.id);
+assert.equal(impPay.allocations[0]?.amount, 200000);
+assert.equal(impCost.projectId, impProj.id);
+assert.equal(impCost.paidBy, 'Ramesh');
+assert.equal(impCost.totalAmount, 14160);
+assert.equal(impPc.projectId, impProj.id);
+assert.equal(impPc.holderName, 'Ramesh');
+assert.equal(impPc.amount, 30000);
+
+const impDash = computeCommercialDashboard(
+  {
+    projects: [impProj],
+    purchaseOrders: [impPo],
+    payments: [impPay],
+    otherCosts: [impCost],
+    paymentRequests: [],
+  },
+  {},
+  { marginMode: 'po_plus_additional', defaultCostBasis: 'excl_gst', outstandingBasis: 'incl_gst' }
+);
+assert.equal(impDash.totalRevisedAwardedValue, 2650000);
+assert.equal(impDash.totalPoValueBeforeGst, 400000);
+assert.equal(impDash.totalPoValueInclGst, 472000);
+assert.equal(impDash.totalPaymentsMade, 200000);
+assert.equal(impDash.totalOutstandingPoAmount, 272000);
+
+const impPcBal = computePettyCashBalances([impPc], [impCost], { costBasis: 'incl_gst' });
+assert.equal(impPcBal.holders[0]?.holderName, 'Ramesh');
+assert.equal(impPcBal.holders[0]?.balance, 15840); // 30000 - 14160
+
+console.log('All FitOutRate calculation, carpentry, BOM, stale-rate, duplicate, bulk-import, defaults, library-sync, multi-user-merge, quote-tracking, commercial-tracker, petty-cash, multi-payment-request, master-commercial-csv, and backup tests passed.');
+
 
