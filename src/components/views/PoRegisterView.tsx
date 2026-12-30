@@ -18,6 +18,7 @@ import { exportPurchaseOrdersToExcel } from '../../services/commercialExportServ
 import { hasMissing, missingCellClass, poCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
+import { RegisterCountLabel } from '../ui/RegisterCountLabel';
 
 type PoSortKey =
   | 'poNumber'
@@ -334,6 +335,19 @@ export const PoRegisterView: React.FC = () => {
         </select>
         <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
       </div>
+
+      <RegisterCountLabel
+        shown={rows.length}
+        total={purchaseOrders.length}
+        activeFilters={[
+          ...(projectFilter !== 'All' ? [`project: ${projMap.get(projectFilter)?.projectName || projectFilter}`] : []),
+          ...(vendorFilter !== 'All' ? [`vendor: ${vendorFilter}`] : []),
+          ...(statusFilter !== 'All' ? [`status: ${statusFilter}`] : []),
+          ...(incompleteOnly ? ['incomplete only'] : []),
+          ...(search.trim() ? [`search: "${search.trim()}"`] : []),
+        ]}
+        note={(() => { const n = purchaseOrders.filter((po) => po.status === 'Cancelled').length; return n > 0 ? `total includes ${n} cancelled (excluded from totals above)` : undefined; })()}
+      />
 
       {/* Table */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">

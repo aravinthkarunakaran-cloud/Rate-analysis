@@ -25,6 +25,7 @@ import {
   storageRepository,
 } from '../db/database';
 import { firestoreRepository, type WorkspaceMeta } from '../db/firestoreRepository';
+import { snapshotShrinkWarning } from '../utils/recordCounts';
 import { auth, googleProvider, testConnection } from '../firebase/client';
 import {
   ATTACHED_ANALYSES,
@@ -818,6 +819,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let gotFirstPr = false;
         let gotFirstPc = false;
 
+        // Settled in-session counts per commercial collection: warn (never
+        // block) if a later snapshot shrinks one sharply — the signature of
+        // a workspace flip or partial sync rather than a deliberate edit.
+        const settledCounts = new Map<string, number>();
+        const warnedShrink = new Set<string>();
+        const checkShrink = (label: string, next: number) => {
+          const warning = snapshotShrinkWarning(label, settledCounts.get(label), next);
+          settledCounts.set(label, next);
+          if (warning && !warnedShrink.has(label)) {
+            warnedShrink.add(label);
+            pushToast(warning, 'warning');
+          }
+        };
+
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
             if (cancelled) return;
@@ -854,15 +869,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   // ignore storage errors
                 }
                 if (w5.changedMaterials.length > 0 || w5.changedColumns.length > 0) {
+                  localRef.current = { ...localRef.current, materials: w5.materials };
                   setMaterials(w5.materials);
+                  void storageRepository.replaceMaterialsBulk(w5.materials).catch(() => {});
                   if (w5.changedColumns.length > 0) {
                     setCustomColumns(w5.customColumns);
                     void Promise.all(
                       w5.changedColumns.map((c) => storageRepository.saveCustomColumn(c))
                     ).catch(() => {});
-                  }
-                  if (w5.changedMaterials.length > 0) {
-                    void storageRepository.saveMaterialsBulk(w5.changedMaterials).catch(() => {});
                   }
                   const isViewerUser =
                     wsMetaRef.current &&
@@ -891,8 +905,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
               localRef.current = { ...localRef.current, materials: items };
               setMaterials(items);
+              void storageRepository.replaceMaterialsBulk(items).catch(() => {});
               if (items.length > 0) {
-                void storageRepository.saveMaterialsBulk(items).catch(() => {});
                 const synced = syncAnalysesWithLibraries(
                   localRef.current.analyses,
                   items,
@@ -915,8 +929,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.labour.length === 0) {
               localRef.current = { ...localRef.current, labour: items };
               setLabour(items);
+              void storageRepository.replaceLabourBulk(items).catch(() => {});
               if (items.length > 0) {
-                void storageRepository.saveLabourBulk(items).catch(() => {});
                 const synced = syncAnalysesWithLibraries(
                   localRef.current.analyses,
                   [],
@@ -954,16 +968,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   // ignore storage errors
                 }
                 if (migrated.changedAnalyses.length > 0 || migrated.settingsChanged) {
+                  localRef.current = { ...localRef.current, analyses: migrated.analyses };
                   setAnalyses(migrated.analyses);
+                  void storageRepository.replaceAnalysesBulk(migrated.analyses).catch(() => {});
                   setSettings(migrated.settings);
                   setActiveAnalysisId((prev) =>
                     prev && migrated.analyses.some((a) => a.id === prev)
                       ? prev
                       : migrated.analyses[0]?.id || null
                   );
-                  if (migrated.changedAnalyses.length > 0) {
-                    void storageRepository.saveAnalysesBulk(migrated.changedAnalyses).catch(() => {});
-                  }
                   if (migrated.settingsChanged) {
                     void storageRepository.saveSettings(migrated.settings).catch(() => {});
                   }
@@ -1008,13 +1021,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   // ignore storage errors
                 }
                 if (w5Ra.changedAnalyses.length > 0) {
+                  localRef.current = { ...localRef.current, analyses: w5Ra.analyses };
                   setAnalyses(w5Ra.analyses);
+                  void storageRepository.replaceAnalysesBulk(w5Ra.analyses).catch(() => {});
                   setActiveAnalysisId((prev) =>
                     prev && w5Ra.analyses.some((a) => a.id === prev)
                       ? prev
                       : w5Ra.analyses[0]?.id || null
                   );
-                  void storageRepository.saveAnalysesBulk(w5Ra.changedAnalyses).catch(() => {});
                   const isViewerUser =
                     wsMetaRef.current &&
                     wsMetaRef.current.ownerId !== cloudUid &&
@@ -1053,9 +1067,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setActiveAnalysisId((prev) =>
                 prev && nextAnalyses.some((a) => a.id === prev) ? prev : nextAnalyses[0]?.id || null
               );
-              if (nextAnalyses.length > 0) {
-                void storageRepository.saveAnalysesBulk(nextAnalyses).catch(() => {});
-              }
+              void storageRepository.replaceAnalysesBulk(nextAnalyses).catch(() => {});
             }
           },
           onQuotes: (items) => {
@@ -1065,9 +1077,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.quotes.length === 0) {
               localRef.current = { ...localRef.current, quotes: items };
               setQuotes(items);
-              if (items.length > 0) {
-                void storageRepository.saveQuotesBulk(items).catch(() => {});
-              }
+              void storageRepository.replaceQuotesBulk(items).catch(() => {});
             }
           },
           onCommercialProjects: (items) => {
@@ -1077,9 +1087,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.commercialProjects.length === 0) {
               localRef.current = { ...localRef.current, commercialProjects: items };
               setCommercialProjects(items);
-              if (items.length > 0) {
-                void storageRepository.saveCommercialProjectsBulk(items).catch(() => {});
-              }
+              checkShrink('Projects', items.length);
+              void storageRepository.replaceCommercialProjectsBulk(items).catch(() => {});
             }
           },
           onPurchaseOrders: (items) => {
@@ -1089,9 +1098,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.purchaseOrders.length === 0) {
               localRef.current = { ...localRef.current, purchaseOrders: items };
               setPurchaseOrders(items);
-              if (items.length > 0) {
-                void storageRepository.savePurchaseOrdersBulk(items).catch(() => {});
-              }
+              checkShrink('Purchase orders', items.length);
+              void storageRepository.replacePurchaseOrdersBulk(items).catch(() => {});
             }
           },
           onPayments: (items) => {
@@ -1101,9 +1109,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.payments.length === 0) {
               localRef.current = { ...localRef.current, payments: items };
               setPayments(items);
-              if (items.length > 0) {
-                void storageRepository.savePaymentsBulk(items).catch(() => {});
-              }
+              checkShrink('Payments', items.length);
+              void storageRepository.replacePaymentsBulk(items).catch(() => {});
             }
           },
           onOtherCosts: (items) => {
@@ -1113,9 +1120,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.otherCosts.length === 0) {
               localRef.current = { ...localRef.current, otherCosts: items };
               setOtherCosts(items);
-              if (items.length > 0) {
-                void storageRepository.saveOtherCostsBulk(items).catch(() => {});
-              }
+              checkShrink('Other costs', items.length);
+              void storageRepository.replaceOtherCostsBulk(items).catch(() => {});
             }
           },
           onPaymentRequests: (items) => {
@@ -1125,9 +1131,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.paymentRequests.length === 0) {
               localRef.current = { ...localRef.current, paymentRequests: items };
               setPaymentRequests(items);
-              if (items.length > 0) {
-                void storageRepository.savePaymentRequestsBulk(items).catch(() => {});
-              }
+              checkShrink('Payment requests', items.length);
+              void storageRepository.replacePaymentRequestsBulk(items).catch(() => {});
             }
           },
           onPettyCashEntries: (items) => {
@@ -1137,17 +1142,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (items.length > 0 || isSharedJoin || !first || localRef.current.pettyCashEntries.length === 0) {
               localRef.current = { ...localRef.current, pettyCashEntries: items };
               setPettyCashEntries(items);
-              if (items.length > 0) {
-                void storageRepository.savePettyCashEntriesBulk(items).catch(() => {});
-              }
+              checkShrink('Petty cash entries', items.length);
+              void storageRepository.replacePettyCashEntriesBulk(items).catch(() => {});
             }
           },
           onCustomColumns: (items) => {
             if (cancelled) return;
             localRef.current = { ...localRef.current, customColumns: items };
             setCustomColumns(items);
+            void storageRepository.replaceCustomColumnsBulk(items).catch(() => {});
             if (items.length > 0) {
-              void Promise.all(items.map((c) => storageRepository.saveCustomColumn(c))).catch(() => {});
               const synced = syncAnalysesWithLibraries(
                 localRef.current.analyses,
                 localRef.current.materials,

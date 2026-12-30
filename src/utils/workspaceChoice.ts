@@ -1,0 +1,70 @@
+// Deterministic workspace selection.
+//
+// A user can belong to (or be invited to) several workspaces. Picking
+// docs[0] from an unordered Firestore query made the active dataset flip
+// between sessions (48 projects one load, 30 the next) with no data loss —
+// the app was simply looking at a different workspace. Selection must be
+// a pure, stable function of the candidate set:
+//
+//   1. 'shared-team-workspace' always wins (the canonical team dataset).
+//   2. The workspace persisted for this uid on this device, if still a
+//      candidate (shared above overrides a stale persisted choice).
+//   3. Most members; ties broken by oldest createdAt, then workspace id.
+
+export const SHARED_TEAM_WORKSPACE_ID = 'shared-team-workspace';
+
+export interface WorkspaceCandidate {
+  id: string;
+  memberCount: number;
+  /** Epoch ms, or null when the doc has no usable createdAt. */
+  createdAtMs: number | null;
+  /** True when the user was invited by email but may not be a member yet. */
+  invited: boolean;
+}
+
+export function activeWorkspaceStorageKey(uid: string): string {
+  return `fitoutrate.activeWorkspaceId.${uid}`;
+}
+
+/** Merge duplicate candidates (same workspace found via invite + member queries). */
+export function dedupeWorkspaceCandidates(
+  candidates: readonly WorkspaceCandidate[],
+): WorkspaceCandidate[] {
+  const byId = new Map<string, WorkspaceCandidate>();
+  for (const c of candidates) {
+    const prev = byId.get(c.id);
+    if (!prev) {
+      byId.set(c.id, { ...c });
+      continue;
+    }
+    prev.memberCount = Math.max(prev.memberCount, c.memberCount);
+    prev.invited = prev.invited || c.invited;
+    if (prev.createdAtMs === null) prev.createdAtMs = c.createdAtMs;
+    else if (c.createdAtMs !== null) prev.createdAtMs = Math.min(prev.createdAtMs, c.createdAtMs);
+  }
+  return Array.from(byId.values());
+}
+
+export function chooseWorkspace(
+  candidates: readonly WorkspaceCandidate[],
+  persistedId: string | null,
+): WorkspaceCandidate | null {
+  const deduped = dedupeWorkspaceCandidates(candidates);
+  if (deduped.length === 0) return null;
+
+  const shared = deduped.find((c) => c.id === SHARED_TEAM_WORKSPACE_ID);
+  if (shared) return shared;
+
+  if (persistedId) {
+    const persisted = deduped.find((c) => c.id === persistedId);
+    if (persisted) return persisted;
+  }
+
+  return [...deduped].sort((a, b) => {
+    if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+    const aCreated = a.createdAtMs ?? Number.POSITIVE_INFINITY;
+    const bCreated = b.createdAtMs ?? Number.POSITIVE_INFINITY;
+    if (aCreated !== bCreated) return aCreated - bCreated;
+    return a.id.localeCompare(b.id);
+  })[0];
+}

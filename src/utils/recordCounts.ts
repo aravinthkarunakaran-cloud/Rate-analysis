@@ -82,3 +82,22 @@ export function capWarnings(counts: Partial<Record<CollectionKey, number>>): str
   });
   return warnings;
 }
+
+/**
+ * Warning when a settled in-session snapshot suddenly shrinks a commercial
+ * collection by >10% and >5 records. Data is never blocked — this only
+ * surfaces a possible workspace flip / partial sync so it is noticed
+ * instead of silently trusted. First snapshot (prev undefined) never warns.
+ */
+export function snapshotShrinkWarning(
+  label: string,
+  prev: number | undefined,
+  next: number,
+): string | null {
+  if (prev === undefined || prev <= 0) return null;
+  const drop = prev - next;
+  if (drop > 5 && drop / prev > 0.1) {
+    return `Sync warning: ${label} dropped from ${prev} to ${next} records in one snapshot. Data shown as received — if this was not a deliberate delete/import, check you are in the right workspace.`;
+  }
+  return null;
+}

@@ -25,6 +25,7 @@ import { exportPaymentsToExcel } from '../../services/commercialExportService';
 import { missingCellClass, paymentCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
+import { RegisterCountLabel } from '../ui/RegisterCountLabel';
 
 type PaymentSortKey =
   | 'paymentRef'
@@ -272,6 +273,18 @@ export const PaymentRegisterView: React.FC = () => {
           Net Posted Total: <strong className="tabular-nums text-emerald-700">{formatCurrency(totalPosted, settings)}</strong>
         </div>
       </div>
+
+      <RegisterCountLabel
+        shown={filtered.length}
+        total={payments.length}
+        activeFilters={[
+          ...(projectFilter !== 'All' ? [`project: ${projMap.get(projectFilter)?.projectName || projectFilter}`] : []),
+          ...(statusFilter !== 'All' ? [`status: ${statusFilter}`] : []),
+          ...(incompleteOnly ? ['incomplete only'] : []),
+          ...(search.trim() ? [`search: "${search.trim()}"`] : []),
+        ]}
+        note={(() => { const n = payments.filter((p) => p.status !== 'Posted').length; return n > 0 ? `total includes ${n} reversed/non-posted` : undefined; })()}
+      />
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="w-full min-w-[960px] text-left text-xs">

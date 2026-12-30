@@ -20,6 +20,7 @@ import { exportOtherCostsToExcel } from '../../services/commercialExportService'
 import { missingCellClass, otherCostCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
+import { RegisterCountLabel } from '../ui/RegisterCountLabel';
 
 type OtherCostSortKey =
   | 'costRef'
@@ -281,6 +282,17 @@ export const OtherCostsView: React.FC = () => {
           Included in Margin (Excl. GST): <strong className="tabular-nums text-teal-800">{formatCurrency(includedTotal, settings)}</strong>
         </div>
       </div>
+
+      <RegisterCountLabel
+        shown={filtered.length}
+        total={otherCosts.length}
+        activeFilters={[
+          ...(projectFilter !== 'All' ? [`project: ${projMap.get(projectFilter)?.projectName || projectFilter}`] : []),
+          ...(paidByFilter !== 'All' ? [`paid by: ${paidByFilter === '__unassigned__' ? 'unassigned' : paidByFilter}`] : []),
+          ...(incompleteOnly ? ['incomplete only'] : []),
+          ...(search.trim() ? [`search: "${search.trim()}"`] : []),
+        ]}
+      />
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="w-full min-w-[1040px] text-left text-xs">

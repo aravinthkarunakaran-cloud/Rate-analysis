@@ -197,6 +197,31 @@ function getDb(): Promise<IDBPDatabase<FitOutRateDB>> {
  * Replace IndexedDB implementation with Supabase, PocketBase, Firebase, or CouchDB/PouchDB
  * adapters in the future without changing UI components.
  */
+
+type ReplaceableStore =
+  | 'materials' | 'labour' | 'analyses' | 'quotes' | 'commercialProjects'
+  | 'purchaseOrders' | 'payments' | 'otherCosts' | 'paymentRequests'
+  | 'pettyCashEntries' | 'customColumns';
+
+/**
+ * Replace a store's contents exactly (clear + put in one transaction).
+ * Cloud snapshot handlers must use this, not the put-only save*Bulk:
+ * put-only merges the snapshot into whatever stale/seed rows are cached,
+ * so deleted records resurrect and counts inflate (e.g. 990 materials
+ * from local seed + 500 cloud). save*Bulk stays put-only for
+ * changed-only migration/import saves, which must never clear.
+ */
+async function replaceStore<T extends { id: string }>(
+  store: ReplaceableStore,
+  records: T[],
+): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(store, 'readwrite');
+  await tx.store.clear();
+  await Promise.all(records.map((r) => tx.store.put(r as never)));
+  await tx.done;
+}
+
 export const storageRepository = {
   async loadAll(): Promise<{
     materials: MaterialRecord[];
@@ -288,6 +313,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replaceMaterialsBulk(records: MaterialRecord[]): Promise<void> {
+    await replaceStore('materials', records);
+  },
+
   async deleteMaterial(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('materials', id);
@@ -311,6 +340,10 @@ export const storageRepository = {
     const tx = db.transaction('labour', 'readwrite');
     await Promise.all(records.map((r) => tx.store.put(r)));
     await tx.done;
+  },
+
+  async replaceLabourBulk(records: LabourRecord[]): Promise<void> {
+    await replaceStore('labour', records);
   },
 
   async deleteLabour(id: string): Promise<void> {
@@ -339,6 +372,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replaceAnalysesBulk(records: RateAnalysisRecord[]): Promise<void> {
+    await replaceStore('analyses', records);
+  },
+
   async deleteAnalysis(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('analyses', id);
@@ -363,6 +400,10 @@ export const storageRepository = {
     const tx = db.transaction('quotes', 'readwrite');
     await Promise.all(records.map((r) => tx.store.put(r)));
     await tx.done;
+  },
+
+  async replaceQuotesBulk(records: QuoteRecord[]): Promise<void> {
+    await replaceStore('quotes', records);
   },
 
   async deleteQuote(id: string): Promise<void> {
@@ -392,6 +433,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replaceCommercialProjectsBulk(records: CommercialProject[]): Promise<void> {
+    await replaceStore('commercialProjects', records);
+  },
+
   async deleteCommercialProject(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('commercialProjects', id);
@@ -417,6 +462,10 @@ export const storageRepository = {
     const tx = db.transaction('purchaseOrders', 'readwrite');
     await Promise.all(records.map((r) => tx.store.put(r)));
     await tx.done;
+  },
+
+  async replacePurchaseOrdersBulk(records: PurchaseOrder[]): Promise<void> {
+    await replaceStore('purchaseOrders', records);
   },
 
   async deletePurchaseOrder(id: string): Promise<void> {
@@ -446,6 +495,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replacePaymentsBulk(records: PaymentRecord[]): Promise<void> {
+    await replaceStore('payments', records);
+  },
+
   async deletePayment(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('payments', id);
@@ -471,6 +524,10 @@ export const storageRepository = {
     const tx = db.transaction('otherCosts', 'readwrite');
     await Promise.all(records.map((r) => tx.store.put(r)));
     await tx.done;
+  },
+
+  async replaceOtherCostsBulk(records: OtherProjectCost[]): Promise<void> {
+    await replaceStore('otherCosts', records);
   },
 
   async deleteOtherCost(id: string): Promise<void> {
@@ -500,6 +557,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replacePaymentRequestsBulk(records: PaymentRequestRecord[]): Promise<void> {
+    await replaceStore('paymentRequests', records);
+  },
+
   async deletePaymentRequest(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('paymentRequests', id);
@@ -519,6 +580,10 @@ export const storageRepository = {
     await tx.done;
   },
 
+  async replacePettyCashEntriesBulk(records: PettyCashEntry[]): Promise<void> {
+    await replaceStore('pettyCashEntries', records);
+  },
+
   async deletePettyCashEntry(id: string): Promise<void> {
     const db = await getDb();
     await db.delete('pettyCashEntries', id);
@@ -535,6 +600,10 @@ export const storageRepository = {
   async saveCustomColumn(col: CustomColumnDefinition): Promise<void> {
     const db = await getDb();
     await db.put('customColumns', col);
+  },
+
+  async replaceCustomColumnsBulk(records: CustomColumnDefinition[]): Promise<void> {
+    await replaceStore('customColumns', records);
   },
 
   async deleteCustomColumn(id: string): Promise<void> {

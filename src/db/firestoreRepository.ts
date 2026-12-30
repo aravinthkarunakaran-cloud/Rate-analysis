@@ -35,6 +35,12 @@ import {
 } from '../types';
 import { DEFAULT_SETTINGS } from './database';
 import { COLLECTION_LIMITS } from '../utils/recordCounts';
+import {
+  activeWorkspaceStorageKey,
+  chooseWorkspace,
+  SHARED_TEAM_WORKSPACE_ID,
+  type WorkspaceCandidate,
+} from '../utils/workspaceChoice';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase/client';
 import {
   mergeLabourRecord,
@@ -1042,95 +1048,155 @@ export interface CloudListenersCallbacks {
 
 export const firestoreRepository = {
   /**
-   * Automatically resolves which shared Firestore workspace the signed-in Google user belongs to:
-   * 1. Any team workspace where their verified email was invited (auto-joins immediately!)
-   * 2. Any workspace where their UID is already a member
-   * 3. Legacy personal workspace at /workspaces/{uid} (auto-upgrades with memberIds!)
+   * Automatically resolves which shared Firestore workspace the signed-in Google user belongs to.
+   * All invited/member workspaces are gathered and chosen deterministically
+   * (shared-team-workspace > persisted per-uid choice > most members > oldest;
+   * see utils/workspaceChoice) — never docs[0] of an unordered query, which
+   * flipped multi-workspace users between datasets. Invited users auto-join
+   * the chosen workspace. Falls back to the legacy personal workspace at
+   * /workspaces/{uid} (auto-upgrades with memberIds!).
    * Returns null if brand new so the app auto-creates & auto-seeds it without any manual push.
    */
   async resolveActiveWorkspace(uid: string, email: string | null): Promise<WorkspaceMeta | null> {
     const emailLower = (email || '').trim().toLowerCase();
+    const storageKey = activeWorkspaceStorageKey(uid);
+    let persistedId: string | null = null;
+    try {
+      persistedId =
+        typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null;
+    } catch {
+      persistedId = null;
+    }
+    const persist = (workspaceId: string) => {
+      try {
+        if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, workspaceId);
+      } catch {
+        // Storage unavailable; deterministic choice still applies next load.
+      }
+    };
 
-    // 1. Check invited workspaces first so a newly invited teammate lands straight in the team workspace
+    // Gather every workspace this user is invited to or a member of, then
+    // choose deterministically (see utils/workspaceChoice). Picking docs[0]
+    // from an unordered query flipped users between datasets session to
+    // session — counts "dropped" with no data actually deleted.
+    type CandidateDoc = { id: string; data: Record<string, unknown>; invited: boolean };
+    const docsById = new Map<string, CandidateDoc>();
+    const addDoc = (id: string, data: Record<string, unknown>, invited: boolean) => {
+      const prev = docsById.get(id);
+      if (prev) prev.invited = prev.invited || invited;
+      else docsById.set(id, { id, data, invited });
+    };
+    const qualifies = (data: Record<string, unknown>): boolean => {
+      const memberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
+      const invitedEmails = Array.isArray(data.invitedEmails)
+        ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
+        : [];
+      return memberIds.includes(uid) || (emailLower !== '' && invitedEmails.includes(emailLower));
+    };
+
     if (emailLower) {
       try {
         const invSnap = await getDocs(
-          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', emailLower), limit(5))
+          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', emailLower), limit(20))
         );
-        if (!invSnap.empty) {
-          const target = invSnap.docs[0];
-          const d = target.data();
-          const currentMembers: string[] = Array.isArray(d.memberIds) ? [...d.memberIds] : [d.ownerId];
-          const invitedEmails: string[] = Array.isArray(d.invitedEmails) ? d.invitedEmails : [];
-          const viewerIds: string[] = Array.isArray(d.viewerIds) ? [...d.viewerIds] : [];
-          const viewerEmails: string[] = Array.isArray(d.viewerEmails)
-            ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
-            : [];
-          const memberEmails: Record<string, string> =
-            d.memberEmails && typeof d.memberEmails === 'object' ? { ...d.memberEmails } : {};
-          const shouldBeViewer = viewerEmails.includes(emailLower);
-
-          if (!currentMembers.includes(uid)) {
-            const joinPatch: Record<string, unknown> = {
-              memberIds: arrayUnion(uid),
-              memberEmails: { ...memberEmails, [uid]: emailLower },
-              updatedAt: serverTimestamp(),
-            };
-            if (shouldBeViewer) {
-              joinPatch.viewerIds = arrayUnion(uid);
-              if (!viewerIds.includes(uid)) viewerIds.push(uid);
-            }
-            await updateDoc(doc(db, 'workspaces', target.id), joinPatch);
-            currentMembers.push(uid);
-            memberEmails[uid] = emailLower;
-          }
-          if (d.createdAt instanceof Timestamp) {
-            docMetaCache.set(`workspaces/${target.id}`, { createdAt: d.createdAt, ownerId: d.ownerId });
-          }
-          return {
-            workspaceId: target.id,
-            ownerId: d.ownerId,
-            memberIds: currentMembers,
-            invitedEmails,
-            viewerIds,
-            viewerEmails,
-            memberEmails,
-          };
-        }
+        invSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, true));
       } catch (err) {
         console.warn('Invite lookup skipped:', err);
       }
     }
-
-    // 2. Check existing member workspaces
     try {
       const memSnap = await getDocs(
-        query(collection(db, 'workspaces'), where('memberIds', 'array-contains', uid), limit(5))
+        query(collection(db, 'workspaces'), where('memberIds', 'array-contains', uid), limit(20))
       );
-      if (!memSnap.empty) {
-        const target = memSnap.docs[0];
-        const d = target.data();
-        if (d.createdAt instanceof Timestamp) {
-          docMetaCache.set(`workspaces/${target.id}`, { createdAt: d.createdAt, ownerId: d.ownerId });
-        }
-        return {
-          workspaceId: target.id,
-          ownerId: d.ownerId,
-          memberIds: Array.isArray(d.memberIds) ? d.memberIds : [uid],
-          invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],
-          viewerIds: Array.isArray(d.viewerIds) ? d.viewerIds : [],
-          viewerEmails: Array.isArray(d.viewerEmails)
-            ? d.viewerEmails.map((e: string) => String(e).trim().toLowerCase())
-            : [],
-          memberEmails:
-            d.memberEmails && typeof d.memberEmails === 'object' ? (d.memberEmails as Record<string, string>) : {},
-        };
-      }
+      memSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, false));
     } catch (err) {
       console.warn('Member workspace lookup skipped:', err);
     }
+    // The shared workspace must never be missed just because a query page
+    // filled up; fetch it directly and include it only if the user qualifies.
+    if (!docsById.has(SHARED_TEAM_WORKSPACE_ID)) {
+      try {
+        const sharedSnap = await getDoc(doc(db, 'workspaces', SHARED_TEAM_WORKSPACE_ID));
+        if (sharedSnap.exists()) {
+          const data = sharedSnap.data() as Record<string, unknown>;
+          if (qualifies(data)) {
+            const invitedEmails = Array.isArray(data.invitedEmails)
+              ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
+              : [];
+            addDoc(SHARED_TEAM_WORKSPACE_ID, data, emailLower !== '' && invitedEmails.includes(emailLower));
+          }
+        }
+      } catch {
+        // Not a member/invitee (rules deny) or offline — queries above decide.
+      }
+    }
 
-    // 3. Check legacy personal workspace at /workspaces/{uid} and auto-upgrade it in place
+    if (docsById.size > 0) {
+      const candidates: WorkspaceCandidate[] = Array.from(docsById.values()).map((c) => ({
+        id: c.id,
+        memberCount: Array.isArray(c.data.memberIds) ? c.data.memberIds.length : 1,
+        createdAtMs:
+          c.data.createdAt instanceof Timestamp
+            ? c.data.createdAt.toMillis()
+            : typeof c.data.createdAt === 'string'
+              ? Date.parse(c.data.createdAt) || null
+              : null,
+        invited: c.invited,
+      }));
+      const chosen = chooseWorkspace(candidates, persistedId);
+      if (chosen) {
+        const target = docsById.get(chosen.id)!;
+        const d = target.data;
+        const currentMembers: string[] = Array.isArray(d.memberIds)
+          ? [...(d.memberIds as string[])]
+          : [d.ownerId as string];
+        const invitedEmails: string[] = Array.isArray(d.invitedEmails)
+          ? (d.invitedEmails as string[])
+          : [];
+        const viewerIds: string[] = Array.isArray(d.viewerIds) ? [...(d.viewerIds as string[])] : [];
+        const viewerEmails: string[] = Array.isArray(d.viewerEmails)
+          ? (d.viewerEmails as string[]).map((e) => String(e).trim().toLowerCase())
+          : [];
+        const memberEmails: Record<string, string> =
+          d.memberEmails && typeof d.memberEmails === 'object'
+            ? { ...(d.memberEmails as Record<string, string>) }
+            : {};
+
+        // Auto-join the chosen workspace if the user was invited by email.
+        if (target.invited && emailLower && !currentMembers.includes(uid)) {
+          const joinPatch: Record<string, unknown> = {
+            memberIds: arrayUnion(uid),
+            memberEmails: { ...memberEmails, [uid]: emailLower },
+            updatedAt: serverTimestamp(),
+          };
+          if (viewerEmails.includes(emailLower)) {
+            joinPatch.viewerIds = arrayUnion(uid);
+            if (!viewerIds.includes(uid)) viewerIds.push(uid);
+          }
+          await updateDoc(doc(db, 'workspaces', target.id), joinPatch);
+          currentMembers.push(uid);
+          memberEmails[uid] = emailLower;
+        }
+        if (d.createdAt instanceof Timestamp) {
+          docMetaCache.set(`workspaces/${target.id}`, {
+            createdAt: d.createdAt,
+            ownerId: d.ownerId as string,
+          });
+        }
+        persist(target.id);
+        return {
+          workspaceId: target.id,
+          ownerId: d.ownerId as string,
+          memberIds: currentMembers,
+          invitedEmails,
+          viewerIds,
+          viewerEmails,
+          memberEmails,
+        };
+      }
+    }
+
+    // Legacy personal workspace at /workspaces/{uid}, auto-upgraded in place.
     try {
       const legacyRef = doc(db, 'workspaces', uid);
       const legacySnap = await getDoc(legacyRef);
@@ -1148,6 +1214,7 @@ export const firestoreRepository = {
             updatedAt: serverTimestamp(),
           });
         }
+        persist(uid);
         return {
           workspaceId: uid,
           ownerId: d.ownerId || uid,

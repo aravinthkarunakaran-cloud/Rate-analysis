@@ -19,6 +19,7 @@ import { exportProjectsToExcel } from '../../services/commercialExportService';
 import { hasMissing, missingCellClass, projectCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
+import { RegisterCountLabel } from '../ui/RegisterCountLabel';
 
 type ProjectSortKey = string;
 
@@ -357,6 +358,17 @@ export const ProjectRegisterView: React.FC = () => {
         </select>
         <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
       </div>
+
+      <RegisterCountLabel
+        shown={summaries.length}
+        total={commercialProjects.length}
+        activeFilters={[
+          ...(statusFilter !== 'All' ? [`status: ${statusFilter}`] : []),
+          ...(incompleteOnly ? ['incomplete only'] : []),
+          ...(search.trim() ? [`search: "${search.trim()}"`] : []),
+        ]}
+        note={statusCounts.Closed > 0 ? `total includes ${statusCounts.Closed} closed` : undefined}
+      />
 
       {/* Register Table */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
