@@ -413,8 +413,11 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
       );
       resetState();
       onClose();
-    } catch {
-      pushToast('Import failed while saving records. Please try again.', 'error');
+    } catch (err) {
+      // Bulk saves rethrow after cloud retries: reaching here means NOT
+      // persisted. Keep modal open so user can retry same file/mode.
+      const msg = err instanceof Error ? err.message : String(err);
+      pushToast(`Import NOT saved — ${msg}. Fix connection and click Import again.`, 'error');
     } finally {
       setImporting(false);
       setProgressLabel('');

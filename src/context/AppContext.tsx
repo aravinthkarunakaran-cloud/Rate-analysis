@@ -435,6 +435,23 @@ function parseHashRoute(): { route: NavRoute; targetId: string | null } {
   return { route: 'dashboard', targetId: null };
 }
 
+
+/** Retry a cloud bulk write on transient failures before surfacing.
+ *  Success toast in import modal must mean cloud commit confirmed:
+ *  bulk import/delete below rethrow after retries, never swallow. */
+export async function withCloudRetry<T>(op: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i += 1) {
+    try { return await op(); } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/permission-denied|unauthenticated|invalid-argument/i.test(msg) || i === attempts - 1) throw err;
+      await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [storageError, setStorageError] = useState<string | null>(null);
@@ -2535,7 +2552,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await storageRepository.saveQuotesBulk(records);
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, records).catch(() => {});
+          await withCloudRetry(() => firestoreRepository.saveQuotesBulk(wsId, cloudUser.uid, records));
         }
         setQuotes((prev) => {
           const map = new Map(prev.map((q) => [q.id, q]));
@@ -2605,6 +2622,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSaveStatus('error');
           setCloudError(msg);
           pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
         }
       }
       setCommercialProjects((prev) => prev.filter((x) => x.id !== id));
@@ -2629,7 +2647,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, records);
+          await withCloudRetry(() => firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, records));
         }
         markSaved();
       } catch (err) {
@@ -2637,6 +2655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Projects saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -2656,7 +2675,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveProjectId((prev) => (prev && idSet.has(prev) ? null : prev));
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.deleteCommercialProjectsBulk(wsId, ids);
+          await withCloudRetry(() => firestoreRepository.deleteCommercialProjectsBulk(wsId, ids));
         }
         markSaved();
       } catch (err) {
@@ -2664,6 +2683,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -2772,7 +2792,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.savePurchaseOrdersBulk(wsId, cloudUser.uid, normalized);
+          await withCloudRetry(() => firestoreRepository.savePurchaseOrdersBulk(wsId, cloudUser.uid, normalized));
         }
         markSaved();
       } catch (err) {
@@ -2780,6 +2800,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Purchase orders saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -2798,7 +2819,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPurchaseOrders((prev) => prev.filter((x) => !idSet.has(x.id)));
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.deletePurchaseOrdersBulk(wsId, ids);
+          await withCloudRetry(() => firestoreRepository.deletePurchaseOrdersBulk(wsId, ids));
         }
         markSaved();
       } catch (err) {
@@ -2806,6 +2827,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -2886,7 +2908,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await storageRepository.savePaymentsBulk([originalUpdated, reversal]);
       const wsId = activeWsIdRef.current;
       if (cloudUser && wsId) {
-        await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, [originalUpdated, reversal]).catch(() => {});
+        await withCloudRetry(() => firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, [originalUpdated, reversal]).catch(() => {}));
       }
       setPayments((prev) => [reversal, ...prev.map((x) => (x.id === originalUpdated.id ? originalUpdated : x))]);
       markSaved();
@@ -2930,7 +2952,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, records);
+          await withCloudRetry(() => firestoreRepository.savePaymentsBulk(wsId, cloudUser.uid, records));
         }
         markSaved();
       } catch (err) {
@@ -2938,6 +2960,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Payments saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -2960,7 +2983,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPayments((prev) => prev.filter((x) => !idSet.has(x.id)));
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.deletePaymentsBulk(wsId, allowedIds);
+          await withCloudRetry(() => firestoreRepository.deletePaymentsBulk(wsId, allowedIds));
         }
         markSaved();
       } catch (err) {
@@ -2968,6 +2991,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -3039,7 +3063,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.saveOtherCostsBulk(wsId, cloudUser.uid, records);
+          await withCloudRetry(() => firestoreRepository.saveOtherCostsBulk(wsId, cloudUser.uid, records));
         }
         markSaved();
       } catch (err) {
@@ -3047,6 +3071,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Other costs saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -3065,7 +3090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOtherCosts((prev) => prev.filter((x) => !idSet.has(x.id)));
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.deleteOtherCostsBulk(wsId, ids);
+          await withCloudRetry(() => firestoreRepository.deleteOtherCostsBulk(wsId, ids));
         }
         markSaved();
       } catch (err) {
@@ -3073,6 +3098,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -3110,6 +3136,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSaveStatus('error');
           setCloudError(msg);
           if (!silent) pushToast(`Petty cash saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
           throw err;
         }
       }
@@ -3133,6 +3160,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setSaveStatus('error');
           setCloudError(msg);
           pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
         }
       }
       setPettyCashEntries((prev) => prev.filter((x) => x.id !== id));
@@ -3158,7 +3186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.savePettyCashEntriesBulk(wsId, cloudUser.uid, records);
+          await withCloudRetry(() => firestoreRepository.savePettyCashEntriesBulk(wsId, cloudUser.uid, records));
         }
         markSaved();
       } catch (err) {
@@ -3166,6 +3194,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Petty cash saved locally, but cloud sync failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -3184,7 +3213,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPettyCashEntries((prev) => prev.filter((x) => !idSet.has(x.id)));
         const wsId = activeWsIdRef.current;
         if (cloudUser && wsId) {
-          await firestoreRepository.deletePettyCashEntriesBulk(wsId, ids);
+          await withCloudRetry(() => firestoreRepository.deletePettyCashEntriesBulk(wsId, ids));
         }
         markSaved();
       } catch (err) {
@@ -3192,6 +3221,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSaveStatus('error');
         setCloudError(msg);
         pushToast(`Deleted locally, but cloud delete failed: ${msg}`, 'warning');
+        throw err;
       } finally {
         bulkSyncDepthRef.current = Math.max(0, bulkSyncDepthRef.current - 1);
       }
@@ -3414,7 +3444,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         await storageRepository.saveCommercialProjectsBulk(nextProjects);
         if (cloudUser && wsId && changed.length > 0) {
-          await firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, changed).catch(() => {});
+          await withCloudRetry(() => firestoreRepository.saveCommercialProjectsBulk(wsId, cloudUser.uid, changed).catch(() => {}));
         }
         setCommercialProjects(nextProjects);
       }

@@ -107,9 +107,39 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 let dbPromise: Promise<IDBPDatabase<FitOutRateDB>> | null = null;
 
+/** Browser closed the connection (versionchange in another tab, tab
+ *  freeze/crash, storage pressure). Cached promise must be dropped and
+ *  the DB reopened — otherwise every later transaction throws
+ *  InvalidStateError "database connection is closing" forever, which
+ *  silently killed a 222-row import before its cloud write ran. */
+export function isDbConnectionClosingError(err: unknown): boolean {
+  const name = (err as { name?: string })?.name || '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    name === 'InvalidStateError' ||
+    /connection is closing|database connection|transaction.*closing/i.test(msg)
+  );
+}
+
+function resetDbPromise(): void {
+  dbPromise = null;
+}
+
 function getDb(): Promise<IDBPDatabase<FitOutRateDB>> {
   if (!dbPromise) {
     dbPromise = openDB<FitOutRateDB>(DB_NAME, DB_VERSION, {
+      blocked() {
+        console.warn('FitOutRate IndexedDB open blocked by another tab.');
+      },
+      blocking() {
+        // Another tab wants a version upgrade: close so it can proceed,
+        // next getDb() reopens fresh instead of using a closing handle.
+        void dbPromise?.then((db) => db.close()).catch(() => {});
+        resetDbPromise();
+      },
+      terminated() {
+        resetDbPromise();
+      },
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const matStore = db.createObjectStore('materials', { keyPath: 'id' });
@@ -187,9 +217,29 @@ function getDb(): Promise<IDBPDatabase<FitOutRateDB>> {
           }
         }
       },
+    }).catch((err) => {
+      resetDbPromise();
+      throw err;
     });
   }
   return dbPromise;
+}
+
+/** Run a storage op, reopening the DB and retrying on a closing
+ *  connection instead of failing the caller (import) permanently. */
+export async function withDbRetry<T>(op: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (!isDbConnectionClosingError(err) || i === attempts - 1) throw err;
+      resetDbPromise();
+      await new Promise((r) => setTimeout(r, 150 * (i + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -222,7 +272,7 @@ async function replaceStore<T extends { id: string }>(
   await tx.done;
 }
 
-export const storageRepository = {
+const rawStorageRepository = {
   async loadAll(): Promise<{
     materials: MaterialRecord[];
     labour: LabourRecord[];
@@ -802,3 +852,16 @@ export function validateBackupPayload(raw: unknown): {
     },
   };
 }
+
+/** Every storage method retries once+ on a closing IDB connection. */
+export const storageRepository: typeof rawStorageRepository = new Proxy(
+  rawStorageRepository,
+  {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) =>
+        withDbRetry(() => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args));
+    },
+  }
+);
