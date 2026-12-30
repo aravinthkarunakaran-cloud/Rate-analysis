@@ -32,6 +32,7 @@ import {
 import { NavRoute } from './types';
 import { useApp } from './context/AppContext';
 import { computeCommercialReconciliation } from './utils/commercialReconciliation';
+import { capWarnings, paymentCount, poCount, quoteCount } from './utils/recordCounts';
 import { DashboardView } from './components/views/DashboardView';
 import { QuoteTrackingView } from './components/views/QuoteTrackingView';
 import { RateAnalysisBuilderView } from './components/views/RateAnalysisBuilderView';
@@ -141,14 +142,16 @@ export default function App() {
     });
   };
 
+  // Badge shows TOTAL records (same as register/export); excluded
+  // (cancelled/reversed/archived) named in tooltip via countLabelFor.
   const countFor = (id: NavRoute) => {
-    if (id === 'quotes') return quotes.filter((q) => !q.archived).length;
+    if (id === 'quotes') return quoteCount(quotes).total;
     if (id === 'register') return analyses.length;
     if (id === 'materials') return materials.length;
     if (id === 'labour') return labour.length;
     if (id === 'comm_projects') return commercialProjects.length;
-    if (id === 'comm_pos') return purchaseOrders.filter((p) => p.status !== 'Cancelled').length;
-    if (id === 'comm_payments') return payments.filter((p) => p.status === 'Posted' && !p.reversesPaymentId).length;
+    if (id === 'comm_pos') return poCount(purchaseOrders).total;
+    if (id === 'comm_payments') return paymentCount(payments).total;
     if (id === 'comm_costs') return otherCosts.length;
     if (id === 'comm_petty_cash') return pettyCashEntries.length;
     if (id === 'comm_payment_requests') {
@@ -159,6 +162,26 @@ export default function App() {
     }
     return null;
   };
+
+  const countLabelFor = (id: NavRoute): string | undefined => {
+    if (id === 'quotes') return quoteCount(quotes).label;
+    if (id === 'comm_pos') return poCount(purchaseOrders).label;
+    if (id === 'comm_payments') return paymentCount(payments).label;
+    return undefined;
+  };
+
+  const syncCapWarnings = capWarnings({
+    materials: materials.length,
+    labour: labour.length,
+    analyses: analyses.length,
+    quotes: quotes.length,
+    commercialProjects: commercialProjects.length,
+    purchaseOrders: purchaseOrders.length,
+    payments: payments.length,
+    otherCosts: otherCosts.length,
+    paymentRequests: paymentRequests.length,
+    pettyCashEntries: pettyCashEntries.length,
+  });
 
   const renderView = () => {
     switch (route) {
@@ -301,7 +324,7 @@ export default function App() {
                     <span className="truncate">{item.label}</span>
                   </span>
                   {count !== null && (
-                    <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    <span title={countLabelFor(item.id)} className="font-mono text-[11px] tabular-nums text-slate-400">
                       {count}
                     </span>
                   )}
@@ -337,7 +360,7 @@ export default function App() {
                     <span className="truncate">{item.label}</span>
                   </span>
                   {count !== null && (
-                    <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    <span title={countLabelFor(item.id)} className="font-mono text-[11px] tabular-nums text-slate-400">
                       {count}
                     </span>
                   )}
@@ -392,6 +415,14 @@ export default function App() {
                   <div className="mt-0.5 truncate text-[11px] text-slate-300">
                     {cloudUser.email}
                   </div>
+                  {saveStatus === 'error' && (
+                    <div className="mt-1 text-[10px] font-medium text-red-300">
+                      Sync error — changes may be local only. Check connection and retry.
+                    </div>
+                  )}
+                  {syncCapWarnings.map((w) => (
+                    <div key={w} className="mt-1 text-[10px] font-medium text-amber-300">{w}</div>
+                  ))}
                   {currentRole === 'viewer' && (
                     <div className="mt-1 inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                       <Eye className="h-2.5 w-2.5" /> View-Only
