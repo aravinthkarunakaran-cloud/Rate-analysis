@@ -26,6 +26,7 @@ import {
 } from '../db/database';
 import { firestoreRepository, type WorkspaceMeta } from '../db/firestoreRepository';
 import { snapshotShrinkWarning } from '../utils/recordCounts';
+import { cacheMatchesPersisted } from '../utils/workspaceChoice';
 import { auth, googleProvider, testConnection } from '../firebase/client';
 import {
   ATTACHED_ANALYSES,
@@ -450,6 +451,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   wsMetaRef.current = workspaceMeta;
   const activeWsIdRef = useRef<string | null>(null);
   const bulkSyncDepthRef = useRef(0);
+  const subGenRef = useRef(0);
   activeWsIdRef.current = workspaceMeta?.workspaceId ?? cloudUser?.uid ?? null;
 
   const initialHash = parseHashRoute();
@@ -591,6 +593,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const loaded = await storageRepository.loadAll();
         if (cancelled) return;
+
+        // Cache belongs to another workspace than the persisted active one:
+        // never show its counts — cloud snapshots will repopulate.
+        try {
+          const persistedIds = Object.keys(window.localStorage)
+            .filter((k) => k.startsWith('fitoutrate.activeWorkspaceId.'))
+            .map((k) => window.localStorage.getItem(k))
+            .filter((v): v is string => Boolean(v));
+          if (!cacheMatchesPersisted(loaded.cacheWorkspaceId, persistedIds)) {
+            loaded.materials = []; loaded.labour = []; loaded.analyses = [];
+            loaded.quotes = []; loaded.commercialProjects = [];
+            loaded.purchaseOrders = []; loaded.payments = [];
+            loaded.otherCosts = []; loaded.paymentRequests = [];
+            loaded.pettyCashEntries = [];
+          }
+        } catch { /* storage unavailable */ }
 
         const isCompletelyFresh =
           !loaded.settings.hasSeededSampleData &&
@@ -752,11 +770,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!authReady || !cloudUid || isLoading) return;
     let cancelled = false;
     let unsubs: Array<() => void> = [];
+    const gen = ++subGenRef.current;
     setCloudError(null);
 
     void (async () => {
       try {
-        let resolved = await firestoreRepository.resolveActiveWorkspace(cloudUid, cloudEmail);
+        // Retry transient workspace-lookup failures: falling back to a
+        // different workspace on one failed query flipped datasets.
+        let resolved: Awaited<ReturnType<typeof firestoreRepository.resolveActiveWorkspace>> = null;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            resolved = await firestoreRepository.resolveActiveWorkspace(cloudUid, cloudEmail);
+            break;
+          } catch (err) {
+            if (cancelled || attempt >= 3) throw err;
+            await new Promise((r) => window.setTimeout(r, 800 * (attempt + 1)));
+            if (cancelled) return;
+          }
+        }
         if (cancelled) return;
 
         let isNewWorkspace = false;
@@ -833,15 +864,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         };
 
+        void storageRepository.setCacheWorkspaceId(wsId).catch(() => {});
+        // Ignore snapshots from any superseded subscription/workspace.
+        const stale = () =>
+          cancelled || gen !== subGenRef.current || activeWsIdRef.current !== wsId;
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
-            if (cancelled) return;
+            if (stale() || meta.workspaceId !== wsId) return;
             setWorkspaceMeta(meta);
             wsMetaRef.current = meta;
             activeWsIdRef.current = meta.workspaceId;
           },
           onSettings: (partial) => {
-            if (cancelled) return;
+            if (stale()) return;
             setSettings((prev) => ({
               ...prev,
               ...partial,
@@ -849,7 +884,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }));
           },
           onMaterials: (items) => {
-            if (cancelled) return;
+            if (stale()) return;
             const first = !gotFirstMat;
             gotFirstMat = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.materials.length === 0) {
@@ -923,7 +958,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onLabour: (items) => {
-            if (cancelled) return;
+            if (stale()) return;
             const first = !gotFirstLab;
             gotFirstLab = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.labour.length === 0) {
@@ -947,7 +982,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onAnalyses: (items) => {
-            if (cancelled) return;
+            if (stale()) return;
             const first = !gotFirstRa;
             gotFirstRa = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.analyses.length === 0) {
@@ -1071,7 +1106,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onQuotes: (items) => {
-            if (cancelled) return;
+            if (stale()) return;
             const first = !gotFirstQ;
             gotFirstQ = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.quotes.length === 0) {
@@ -1081,7 +1116,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onCommercialProjects: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstProj;
             gotFirstProj = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.commercialProjects.length === 0) {
@@ -1092,7 +1127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPurchaseOrders: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPo;
             gotFirstPo = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.purchaseOrders.length === 0) {
@@ -1103,7 +1138,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPayments: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPay;
             gotFirstPay = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.payments.length === 0) {
@@ -1114,7 +1149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onOtherCosts: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstOc;
             gotFirstOc = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.otherCosts.length === 0) {
@@ -1125,7 +1160,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPaymentRequests: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPr;
             gotFirstPr = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.paymentRequests.length === 0) {
@@ -1136,7 +1171,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onPettyCashEntries: (items) => {
-            if (cancelled || bulkSyncDepthRef.current > 0) return;
+            if (stale() || bulkSyncDepthRef.current > 0) return;
             const first = !gotFirstPc;
             gotFirstPc = true;
             if (items.length > 0 || isSharedJoin || !first || localRef.current.pettyCashEntries.length === 0) {
@@ -1147,7 +1182,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onCustomColumns: (items) => {
-            if (cancelled) return;
+            if (stale()) return;
             localRef.current = { ...localRef.current, customColumns: items };
             setCustomColumns(items);
             void storageRepository.replaceCustomColumnsBulk(items).catch(() => {});
@@ -1167,7 +1202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           },
           onError: (msg) => {
-            if (cancelled) return;
+            if (stale()) return;
             setCloudError(msg);
             setSaveStatus('error');
           },
@@ -1182,7 +1217,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       cancelled = true;
+      subGenRef.current += 1;
       unsubs.forEach((u) => u());
+      unsubs = [];
     };
   }, [authReady, cloudUid, cloudEmail, isLoading, pushToast]);
 

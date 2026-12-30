@@ -68,3 +68,34 @@ export function chooseWorkspace(
     return a.id.localeCompare(b.id);
   })[0];
 }
+
+/**
+ * A transient lookup failure must never silently flip the active workspace:
+ * if the shared/persisted workspace may exist but a query failed, retry
+ * resolution instead of falling back to another workspace (and overwriting
+ * the persisted choice, which made counts flip reload to reload).
+ */
+export function shouldRetryWorkspaceResolve(args: {
+  candidateIds: readonly string[];
+  persistedId: string | null;
+  lookupFailed: boolean;
+  sharedLookupFailed: boolean;
+}): boolean {
+  const { candidateIds, persistedId, lookupFailed, sharedLookupFailed } = args;
+  if (!lookupFailed && !sharedLookupFailed) return false;
+  if (candidateIds.includes(SHARED_TEAM_WORKSPACE_ID)) return false;
+  if (sharedLookupFailed) return true;
+  if (persistedId && !candidateIds.includes(persistedId)) return true;
+  if (candidateIds.length === 0) return true;
+  return false;
+}
+
+/** Cached IndexedDB data is only shown when it belongs to a persisted workspace. */
+export function cacheMatchesPersisted(
+  cacheWorkspaceId: string | null,
+  persistedIds: readonly string[],
+): boolean {
+  if (!cacheWorkspaceId) return true; // legacy cache, no tag yet
+  if (persistedIds.length === 0) return true;
+  return persistedIds.includes(cacheWorkspaceId);
+}

@@ -38,6 +38,7 @@ import { COLLECTION_LIMITS } from '../utils/recordCounts';
 import {
   activeWorkspaceStorageKey,
   chooseWorkspace,
+  shouldRetryWorkspaceResolve,
   SHARED_TEAM_WORKSPACE_ID,
   type WorkspaceCandidate,
 } from '../utils/workspaceChoice';
@@ -1094,6 +1095,8 @@ export const firestoreRepository = {
       return memberIds.includes(uid) || (emailLower !== '' && invitedEmails.includes(emailLower));
     };
 
+    let lookupFailed = false;
+    let sharedLookupFailed = false;
     if (emailLower) {
       try {
         const invSnap = await getDocs(
@@ -1101,7 +1104,8 @@ export const firestoreRepository = {
         );
         invSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, true));
       } catch (err) {
-        console.warn('Invite lookup skipped:', err);
+        lookupFailed = true;
+        console.warn('Invite lookup failed:', err);
       }
     }
     try {
@@ -1110,7 +1114,8 @@ export const firestoreRepository = {
       );
       memSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, false));
     } catch (err) {
-      console.warn('Member workspace lookup skipped:', err);
+      lookupFailed = true;
+      console.warn('Member workspace lookup failed:', err);
     }
     // The shared workspace must never be missed just because a query page
     // filled up; fetch it directly and include it only if the user qualifies.
@@ -1126,9 +1131,24 @@ export const firestoreRepository = {
             addDoc(SHARED_TEAM_WORKSPACE_ID, data, emailLower !== '' && invitedEmails.includes(emailLower));
           }
         }
-      } catch {
-        // Not a member/invitee (rules deny) or offline — queries above decide.
+      } catch (err) {
+        // Permission-denied = not a member/invitee, safe to ignore. Anything
+        // else (offline/unavailable) may hide the shared workspace: retry
+        // resolution rather than flipping to a personal workspace.
+        const code = (err as { code?: string })?.code || '';
+        if (!code.includes('permission-denied')) sharedLookupFailed = true;
       }
+    }
+
+    if (
+      shouldRetryWorkspaceResolve({
+        candidateIds: Array.from(docsById.keys()),
+        persistedId,
+        lookupFailed,
+        sharedLookupFailed,
+      })
+    ) {
+      throw new Error('Workspace lookup incomplete — retrying to avoid switching datasets.');
     }
 
     if (docsById.size > 0) {

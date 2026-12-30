@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chooseWorkspace, dedupeWorkspaceCandidates } from './workspaceChoice.ts';
+import { cacheMatchesPersisted, chooseWorkspace, dedupeWorkspaceCandidates, shouldRetryWorkspaceResolve } from './workspaceChoice.ts';
 
 const cand = (id: string, memberCount: number, createdAtMs: number | null, invited = false) => ({
   id,
@@ -53,3 +53,13 @@ assert.equal(deduped[0].invited, true);
 
 assert.equal(chooseWorkspace([], 'x'), null);
 console.log('workspaceChoice tests passed');
+
+// Transient lookup failure must retry, never flip workspace.
+assert.equal(shouldRetryWorkspaceResolve({candidateIds:['personal'],persistedId:'shared-team-workspace',lookupFailed:true,sharedLookupFailed:false}), true);
+assert.equal(shouldRetryWorkspaceResolve({candidateIds:['personal'],persistedId:null,lookupFailed:false,sharedLookupFailed:true}), true);
+assert.equal(shouldRetryWorkspaceResolve({candidateIds:[],persistedId:null,lookupFailed:true,sharedLookupFailed:false}), true);
+assert.equal(shouldRetryWorkspaceResolve({candidateIds:['shared-team-workspace'],persistedId:null,lookupFailed:true,sharedLookupFailed:true}), false);
+assert.equal(shouldRetryWorkspaceResolve({candidateIds:['personal'],persistedId:'personal',lookupFailed:true,sharedLookupFailed:false}), false);
+assert.equal(cacheMatchesPersisted('shared-team-workspace',['shared-team-workspace']), true);
+assert.equal(cacheMatchesPersisted('personal',['shared-team-workspace']), false);
+assert.equal(cacheMatchesPersisted(null,['shared-team-workspace']), true);

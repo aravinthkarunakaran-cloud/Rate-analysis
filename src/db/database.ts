@@ -236,6 +236,7 @@ export const storageRepository = {
     pettyCashEntries: PettyCashEntry[];
     customColumns: CustomColumnDefinition[];
     settings: AppSettings;
+    cacheWorkspaceId: string | null;
   }> {
     const db = await getDb();
     const [
@@ -251,6 +252,7 @@ export const storageRepository = {
       pettyCashEntries,
       customColumns,
       settingsEntry,
+      cacheWsEntry,
     ] = await Promise.all([
       db.getAll('materials'),
       db.getAll('labour'),
@@ -264,6 +266,7 @@ export const storageRepository = {
       db.getAll('pettyCashEntries'),
       db.getAll('customColumns'),
       db.get('meta', 'settings'),
+      db.get('meta', 'cacheWorkspaceId'),
     ]);
 
     const storedSettings =
@@ -298,7 +301,15 @@ export const storageRepository = {
       settings: storedSettings
         ? { ...DEFAULT_SETTINGS, ...storedSettings }
         : { ...DEFAULT_SETTINGS },
+      cacheWorkspaceId:
+        cacheWsEntry && typeof cacheWsEntry.value === 'string' ? cacheWsEntry.value : null,
     };
+  },
+
+  /** Tag the IndexedDB cache with its workspace so stale other-workspace rows are never shown. */
+  async setCacheWorkspaceId(workspaceId: string): Promise<void> {
+    const db = await getDb();
+    await db.put('meta', { key: 'cacheWorkspaceId', value: workspaceId });
   },
 
   async saveMaterial(record: MaterialRecord): Promise<void> {
