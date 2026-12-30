@@ -103,6 +103,7 @@ export default function App() {
     cloudUser,
     isSigningIn,
     workspaceMeta,
+    switchWorkspace,
     currentRole,
     canEdit,
     cloudError,
@@ -415,6 +416,25 @@ export default function App() {
                   <div className="mt-0.5 truncate text-[11px] text-slate-300">
                     {cloudUser.email}
                   </div>
+                  {workspaceMeta && (
+                    <div className="mt-1 space-y-1">
+                      <div className="truncate text-[11px] font-semibold text-slate-200" title={workspaceMeta.workspaceId}>
+                        {workspaceMeta.name || workspaceMeta.workspaceId}
+                      </div>
+                      {(workspaceMeta.availableWorkspaces?.length || 0) > 1 && (
+                        <select
+                          aria-label="Switch workspace"
+                          value={workspaceMeta.workspaceId}
+                          onChange={(e) => switchWorkspace(e.target.value)}
+                          className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[11px] text-slate-200"
+                        >
+                          {workspaceMeta.availableWorkspaces!.map((w) => (
+                            <option key={w.id} value={w.id}>{w.name} · {w.memberCount} members</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
                   {saveStatus === 'error' && (
                     <div className="mt-1 text-[10px] font-medium text-red-300">
                       Sync error — changes may be local only. Check connection and retry.

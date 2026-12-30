@@ -26,7 +26,7 @@ import {
 } from '../db/database';
 import { firestoreRepository, type WorkspaceMeta } from '../db/firestoreRepository';
 import { snapshotShrinkWarning } from '../utils/recordCounts';
-import { cacheMatchesPersisted } from '../utils/workspaceChoice';
+import { cacheMatchesPersisted, manualWorkspaceStorageKey, activeWorkspaceStorageKey } from '../utils/workspaceChoice';
 import { auth, googleProvider, testConnection } from '../firebase/client';
 import {
   ATTACHED_ANALYSES,
@@ -268,6 +268,7 @@ interface AppContextValue {
   syncMode: 'local' | 'cloud';
   cloudWorkspaceExists: boolean | null;
   workspaceMeta: WorkspaceMeta | null;
+  switchWorkspace: (workspaceId: string) => void;
   activeWorkspaceId: string | null;
   isWorkspaceOwner: boolean;
   currentRole: 'owner' | 'editor' | 'viewer';
@@ -445,6 +446,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [cloudWorkspaceExists, setCloudWorkspaceExists] = useState<boolean | null>(null);
   const [workspaceMeta, setWorkspaceMeta] = useState<WorkspaceMeta | null>(null);
+  const [workspaceSwitchNonce, setWorkspaceSwitchNonce] = useState(0);
   const [cloudError, setCloudError] = useState<string | null>(null);
 
   const wsMetaRef = useRef<WorkspaceMeta | null>(null);
@@ -871,7 +873,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unsubs = firestoreRepository.subscribeWorkspace(wsId, {
           onWorkspaceMeta: (meta) => {
             if (stale() || meta.workspaceId !== wsId) return;
-            setWorkspaceMeta(meta);
+            setWorkspaceMeta((prev) => ({ ...meta, availableWorkspaces: meta.availableWorkspaces ?? prev?.availableWorkspaces }));
             wsMetaRef.current = meta;
             activeWsIdRef.current = meta.workspaceId;
           },
@@ -1221,7 +1223,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubs.forEach((u) => u());
       unsubs = [];
     };
-  }, [authReady, cloudUid, cloudEmail, isLoading, pushToast]);
+  }, [authReady, cloudUid, cloudEmail, isLoading, pushToast, workspaceSwitchNonce]);
 
   const markSaved = useCallback(() => {
     setSaveStatus('saved');
@@ -1243,6 +1245,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsSigningIn(false);
     }
   }, [pushToast]);
+
+  const switchWorkspace = useCallback((workspaceId: string) => {
+    if (!cloudUser || workspaceId === wsMetaRef.current?.workspaceId) return;
+    try {
+      window.localStorage.setItem(manualWorkspaceStorageKey(cloudUser.uid), workspaceId);
+      window.localStorage.setItem(activeWorkspaceStorageKey(cloudUser.uid), workspaceId);
+    } catch { /* ignore */ }
+    subGenRef.current += 1;
+    setWorkspaceSwitchNonce((n) => n + 1);
+    pushToast('Switching workspace…', 'info');
+  }, [cloudUser, pushToast]);
 
   const signOutCloud = useCallback(async () => {
     await signOut(auth);
@@ -3707,6 +3720,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         syncMode,
         cloudWorkspaceExists,
         workspaceMeta,
+        switchWorkspace,
         activeWorkspaceId,
         isWorkspaceOwner,
         currentRole,

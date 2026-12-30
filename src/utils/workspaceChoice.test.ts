@@ -63,3 +63,7 @@ assert.equal(shouldRetryWorkspaceResolve({candidateIds:['personal'],persistedId:
 assert.equal(cacheMatchesPersisted('shared-team-workspace',['shared-team-workspace']), true);
 assert.equal(cacheMatchesPersisted('personal',['shared-team-workspace']), false);
 assert.equal(cacheMatchesPersisted(null,['shared-team-workspace']), true);
+// Explicit switcher choice beats shared; stale manual falls back to shared
+// (shared beats race-overwritten persisted personal).
+assert.equal(chooseWorkspace([cand('personal',1,1),cand('shared-team-workspace',3,2)],'personal','personal')?.id,'personal');
+assert.equal(chooseWorkspace([cand('personal',1,1),cand('shared-team-workspace',3,2)],'personal','gone')?.id,'shared-team-workspace');

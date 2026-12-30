@@ -26,6 +26,18 @@ export function activeWorkspaceStorageKey(uid: string): string {
   return `fitoutrate.activeWorkspaceId.${uid}`;
 }
 
+/** Set ONLY by the explicit workspace switcher; beats the shared default. */
+export function manualWorkspaceStorageKey(uid: string): string {
+  return `fitoutrate.manualWorkspaceId.${uid}`;
+}
+
+export function workspaceDisplayName(id: string, ownerId?: string | null, uid?: string | null): string {
+  if (id === SHARED_TEAM_WORKSPACE_ID) return 'Shared Team Workspace';
+  if (uid && id === uid) return 'Personal Workspace';
+  if (ownerId && uid && ownerId === uid) return `My Workspace (${id})`;
+  return `Workspace ${id}`;
+}
+
 /** Merge duplicate candidates (same workspace found via invite + member queries). */
 export function dedupeWorkspaceCandidates(
   candidates: readonly WorkspaceCandidate[],
@@ -48,10 +60,17 @@ export function dedupeWorkspaceCandidates(
 export function chooseWorkspace(
   candidates: readonly WorkspaceCandidate[],
   persistedId: string | null,
+  manualId?: string | null,
 ): WorkspaceCandidate | null {
   const deduped = dedupeWorkspaceCandidates(candidates);
   if (deduped.length === 0) return null;
 
+  // Explicit switcher choice wins; otherwise shared beats any persisted
+  // (possibly race-overwritten) personal choice.
+  if (manualId) {
+    const manual = deduped.find((c) => c.id === manualId);
+    if (manual) return manual;
+  }
   const shared = deduped.find((c) => c.id === SHARED_TEAM_WORKSPACE_ID);
   if (shared) return shared;
 

@@ -14,7 +14,8 @@ export const RegisterCountLabel: React.FC<{
   <p className="text-xs text-slate-500" aria-live="polite">
     Showing <strong className="tabular-nums text-slate-700">{shown}</strong> of{' '}
     <strong className="tabular-nums text-slate-700">{total}</strong> total
-    {activeFilters.length > 0 && <> — filtered by {activeFilters.join(', ')} ({total - shown} hidden by filters)</>}
+    {shown < total && activeFilters.length > 0 && <> — filtered by {activeFilters.join(', ')} ({total - shown} hidden by filters)</>}
+    {shown < total && activeFilters.length === 0 && <> — {total - shown} not shown (check filters above)</>}
     {note && <> · {note}</>}
   </p>
 );

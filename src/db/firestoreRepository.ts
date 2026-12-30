@@ -37,6 +37,8 @@ import { DEFAULT_SETTINGS } from './database';
 import { COLLECTION_LIMITS } from '../utils/recordCounts';
 import {
   activeWorkspaceStorageKey,
+  manualWorkspaceStorageKey,
+  workspaceDisplayName,
   chooseWorkspace,
   shouldRetryWorkspaceResolve,
   SHARED_TEAM_WORKSPACE_ID,
@@ -132,8 +134,11 @@ function isUnavailableError(err: unknown): boolean {
   );
 }
 
+export interface AvailableWorkspace { id: string; name: string; memberCount: number; invited: boolean; }
 export interface WorkspaceMeta {
   workspaceId: string;
+  name?: string;
+  availableWorkspaces?: AvailableWorkspace[];
   ownerId: string;
   memberIds: string[];
   invitedEmails: string[];
@@ -1068,6 +1073,8 @@ export const firestoreRepository = {
     } catch {
       persistedId = null;
     }
+    let manualId: string | null = null;
+    try { manualId = typeof window !== 'undefined' ? window.localStorage.getItem(manualWorkspaceStorageKey(uid)) : null; } catch { manualId = null; }
     const persist = (workspaceId: string) => {
       try {
         if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, workspaceId);
@@ -1092,7 +1099,12 @@ export const firestoreRepository = {
       const invitedEmails = Array.isArray(data.invitedEmails)
         ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
         : [];
-      return memberIds.includes(uid) || (emailLower !== '' && invitedEmails.includes(emailLower));
+      const viewerIds = Array.isArray(data.viewerIds) ? data.viewerIds : [];
+      const viewerEmails = Array.isArray(data.viewerEmails) ? data.viewerEmails.map((e) => String(e).trim().toLowerCase()) : [];
+      const memberEmailVals = data.memberEmails && typeof data.memberEmails === 'object'
+        ? Object.values(data.memberEmails as Record<string, unknown>).map((e) => String(e).trim().toLowerCase()) : [];
+      return data.ownerId === uid || memberIds.includes(uid) || viewerIds.includes(uid)
+        || (emailLower !== '' && (invitedEmails.includes(emailLower) || viewerEmails.includes(emailLower) || memberEmailVals.includes(emailLower)));
     };
 
     let lookupFailed = false;
@@ -1116,6 +1128,20 @@ export const firestoreRepository = {
     } catch (err) {
       lookupFailed = true;
       console.warn('Member workspace lookup failed:', err);
+    }
+    // Owner / viewer routes: a shared workspace where the user is owner or
+    // viewer (not in memberIds) must still be a candidate, else resolution
+    // silently settles on the personal workspace with wrong counts.
+    const extraQueries: Array<[string, ReturnType<typeof query>]> = [
+      ['owner', query(collection(db, 'workspaces'), where('ownerId', '==', uid), limit(20))],
+      ['viewer', query(collection(db, 'workspaces'), where('viewerIds', 'array-contains', uid), limit(20))],
+    ];
+    if (emailLower) extraQueries.push(['viewerEmail', query(collection(db, 'workspaces'), where('viewerEmails', 'array-contains', emailLower), limit(20))]);
+    for (const [label, q] of extraQueries) {
+      try {
+        const snap = await getDocs(q);
+        snap.docs.forEach((d) => { const data = d.data() as Record<string, unknown>; if (qualifies(data)) addDoc(d.id, data, false); });
+      } catch (err) { lookupFailed = true; console.warn(`${label} workspace lookup failed:`, err); }
     }
     // The shared workspace must never be missed just because a query page
     // filled up; fetch it directly and include it only if the user qualifies.
@@ -1163,7 +1189,7 @@ export const firestoreRepository = {
               : null,
         invited: c.invited,
       }));
-      const chosen = chooseWorkspace(candidates, persistedId);
+      const chosen = chooseWorkspace(candidates, persistedId, manualId);
       if (chosen) {
         const target = docsById.get(chosen.id)!;
         const d = target.data;
@@ -1203,9 +1229,11 @@ export const firestoreRepository = {
             ownerId: d.ownerId as string,
           });
         }
-        persist(target.id);
+        persist(target.id); // shared/manual choice overwrites stale persisted personal id
         return {
           workspaceId: target.id,
+          name: workspaceDisplayName(target.id, d.ownerId as string, uid),
+          availableWorkspaces: candidates.map((c) => ({ id: c.id, name: workspaceDisplayName(c.id, (docsById.get(c.id)?.data.ownerId as string) || null, uid), memberCount: c.memberCount, invited: c.invited })),
           ownerId: d.ownerId as string,
           memberIds: currentMembers,
           invitedEmails,
@@ -1270,6 +1298,7 @@ export const firestoreRepository = {
           }
           cb.onWorkspaceMeta({
             workspaceId: snap.id,
+            name: workspaceDisplayName(snap.id, d.ownerId, auth.currentUser?.uid ?? null),
             ownerId: d.ownerId,
             memberIds: Array.isArray(d.memberIds) ? d.memberIds : [d.ownerId],
             invitedEmails: Array.isArray(d.invitedEmails) ? d.invitedEmails : [],

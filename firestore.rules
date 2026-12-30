@@ -64,7 +64,8 @@ service cloud.firestore {
       let ws = workspaceDoc(workspaceId).data;
       return isSignedIn() && (
         (ws.keys().hasAny(['memberIds']) && request.auth.uid in ws.memberIds)
-        || (workspaceId == request.auth.uid && ws.ownerId == request.auth.uid)
+        || ws.ownerId == request.auth.uid
+        || (ws.keys().hasAny(['viewerIds']) && request.auth.uid in ws.viewerIds)
       );
     }
 
@@ -83,8 +84,10 @@ service cloud.firestore {
     function isDocMemberOrInvited(data) {
       return isSignedIn() && (
         ('memberIds' in data && request.auth.uid in data.memberIds)
+        || data.ownerId == request.auth.uid
+        || ('viewerIds' in data && request.auth.uid in data.viewerIds)
         || (isVerified() && 'invitedEmails' in data && userEmailLower() != '' && userEmailLower() in data.invitedEmails)
-        || (!('memberIds' in data) && data.ownerId == request.auth.uid)
+        || (isVerified() && 'viewerEmails' in data && userEmailLower() != '' && userEmailLower() in data.viewerEmails)
       );
     }
 

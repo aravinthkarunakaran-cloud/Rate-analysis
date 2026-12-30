@@ -46,6 +46,7 @@ export const SettingsView: React.FC = () => {
     isSigningIn,
     syncMode,
     workspaceMeta,
+    switchWorkspace,
     activeWorkspaceId,
     isWorkspaceOwner,
     currentRole,
@@ -220,6 +221,16 @@ export const SettingsView: React.FC = () => {
                 <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
                   Active Workspace ID
                 </div>
+                <div className="mt-1 text-xs font-semibold text-slate-900">{workspaceMeta.name || activeWorkspaceId}</div>
+                {(workspaceMeta.availableWorkspaces?.length || 0) > 1 && (
+                  <select aria-label="Switch workspace" value={workspaceMeta.workspaceId}
+                    onChange={(e) => switchWorkspace(e.target.value)}
+                    className="mt-1.5 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                    {workspaceMeta.availableWorkspaces!.map((w) => (
+                      <option key={w.id} value={w.id}>{w.name} · {w.memberCount} members{w.invited ? ' · invited' : ''}</option>
+                    ))}
+                  </select>
+                )}
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="truncate font-mono text-xs text-slate-900">
                     {activeWorkspaceId}
