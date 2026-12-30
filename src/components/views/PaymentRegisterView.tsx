@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Pencil, Plus, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Download, Pencil, Plus, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type {
   PaymentAllocation,
@@ -43,6 +43,7 @@ export const PaymentRegisterView: React.FC = () => {
     purchaseOrders,
     payments,
     settings,
+    canEdit,
     savePayment,
     reversePayment,
     deletePayment,
@@ -53,6 +54,7 @@ export const PaymentRegisterView: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('All');
+  const [vendorFilter, setVendorFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState<PaymentRecordStatus | 'All'>('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -65,7 +67,11 @@ export const PaymentRegisterView: React.FC = () => {
 
   const [fixRecord, setFixRecord] = useState<PaymentRecord | null>(null);
   const [fixFocusKey, setFixFocusKey] = useState<string | undefined>(undefined);
-  const openFix = (record: PaymentRecord, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
+  const openFix = (record: PaymentRecord, focusKey?: string) => {
+    if (!canEdit) return;
+    setFixRecord(record);
+    setFixFocusKey(focusKey);
+  };
   const saveFix = async (values: Record<string, string>) => {
     if (!fixRecord) return [];
     const { allocPoId, allocAmount, ...rest } = values;
@@ -99,10 +105,56 @@ export const PaymentRegisterView: React.FC = () => {
   const [remarks, setRemarks] = useState('');
   const [formError, setFormError] = useState('');
 
+  const vendorOptions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const p of payments) {
+      const name = (p.vendorName || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (!byKey.has(key)) byKey.set(key, name);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b));
+  }, [payments]);
+
+  const hasMissingProject = useMemo(
+    () => payments.some((p) => !p.projectId || !projMap.has(p.projectId)),
+    [payments, projMap]
+  );
+
+  const hasMissingVendor = useMemo(
+    () => payments.some((p) => !(p.vendorName || '').trim()),
+    [payments]
+  );
+
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    projectFilter !== 'All' ||
+    vendorFilter !== 'All' ||
+    statusFilter !== 'All' ||
+    incompleteOnly;
+
+  const clearFilters = () => {
+    setSearch('');
+    setProjectFilter('All');
+    setVendorFilter('All');
+    setStatusFilter('All');
+    setIncompleteOnly(false);
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const vendorKey = vendorFilter === 'All' || vendorFilter === '__missing__' ? '' : vendorFilter.toLowerCase();
     const list = payments.filter((p) => {
-      if (projectFilter !== 'All' && p.projectId !== projectFilter) return false;
+      if (projectFilter === '__missing__') {
+        if (p.projectId && projMap.has(p.projectId)) return false;
+      } else if (projectFilter !== 'All' && p.projectId !== projectFilter) {
+        return false;
+      }
+      if (vendorFilter === '__missing__') {
+        if ((p.vendorName || '').trim()) return false;
+      } else if (vendorFilter !== 'All' && (p.vendorName || '').trim().toLowerCase() !== vendorKey) {
+        return false;
+      }
       if (statusFilter !== 'All' && p.status !== statusFilter) return false;
       if (incompleteOnly && !completenessById.get(p.id)?.isIncomplete) return false;
       if (q) {
@@ -143,18 +195,31 @@ export const PaymentRegisterView: React.FC = () => {
           return 0;
       }
     });
-  }, [payments, projectFilter, statusFilter, search, projMap, sort, incompleteOnly, completenessById]);
+  }, [payments, projectFilter, vendorFilter, statusFilter, search, projMap, sort, incompleteOnly, completenessById]);
 
   const totalPosted = useMemo(
     () => filtered.filter((p) => p.status === 'Posted').reduce((a, p) => a + p.amount, 0),
     [filtered]
   );
 
-  const allocSum = allocations.reduce((a, x) => a + Math.max(0, safeNum(x.amount)), 0);
+  const allocSum = allocations.reduce((a, x) => a + safeNum(x.amount), 0);
   const unalloc = safeNum(amount) - allocSum;
-  const eligiblePos = purchaseOrders.filter(
-    (po) => po.projectId === projectId && po.status !== 'Cancelled'
+  const eligiblePos = useMemo(
+    () => purchaseOrders.filter((po) => po.projectId === projectId && po.status !== 'Cancelled'),
+    [purchaseOrders, projectId]
   );
+  const getAllocationPoOptions = (currentPoId: string) => {
+    const options = [...eligiblePos];
+    if (currentPoId && !options.some((po) => po.id === currentPoId)) {
+      const existing = poMap.get(currentPoId);
+      if (existing) options.unshift(existing);
+    }
+    return options;
+  };
+  const hasCrossProjectAllocation = allocations.some((a) => {
+    const po = poMap.get(a.poId);
+    return Boolean(po && projectId && po.projectId !== projectId);
+  });
 
   const openCreate = () => {
     setEditing(null);
@@ -195,6 +260,7 @@ export const PaymentRegisterView: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!canEdit) return;
     if (!projectId || !vendorName.trim()) {
       setFormError('Project and Vendor / Payee Name are required.');
       return;
@@ -203,7 +269,7 @@ export const PaymentRegisterView: React.FC = () => {
       setFormError('Payment amount must be non-zero.');
       return;
     }
-    if (allocSum > Math.abs(safeNum(amount)) + 0.01 && !allowOverAllocation) {
+    if (Math.abs(allocSum) > Math.abs(safeNum(amount)) + 0.01 && !allowOverAllocation) {
       setFormError('Total PO allocations exceed payment amount. Adjust allocations or confirm exception.');
       return;
     }
@@ -222,6 +288,7 @@ export const PaymentRegisterView: React.FC = () => {
       status,
       allocations: allocations.filter((a) => a.poId && safeNum(a.amount) !== 0),
       allowOverAllocation,
+      reversesPaymentId: editing?.reversesPaymentId,
       remarks: remarks.trim(),
       createdAt: editing?.createdAt || ts,
       updatedAt: ts,
@@ -235,41 +302,61 @@ export const PaymentRegisterView: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Manual Payment Register</h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            Only <strong>Posted</strong> payments explicitly allocated to POs reduce PO outstanding. Posted records use Reversal entries for corrections.
+            Only <strong>Posted</strong> payments explicitly allocated to POs reduce PO outstanding. Edit any record directly or use Reversal entries for an audit trail.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
-            <Upload className="h-3.5 w-3.5" /> Import
-          </button>
+          {canEdit && (
+            <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              <Upload className="h-3.5 w-3.5" /> Import
+            </button>
+          )}
           <button type="button" onClick={() => exportPaymentsToExcel(filtered, commercialProjects, purchaseOrders, 'xlsx')} className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
             <Download className="h-3.5 w-3.5" /> Export Excel
           </button>
-          <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800">
-            <Plus className="h-3.5 w-3.5" /> Record Payment
-          </button>
+          {canEdit && (
+            <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800">
+              <Plus className="h-3.5 w-3.5" /> Record Payment
+            </button>
+          )}
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
         <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
+          <div className="relative min-w-[200px] flex-1">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ref, vendor, UTR…" className="w-full rounded border border-slate-300 py-1.5 pl-8 pr-2 text-xs" />
           </div>
-          <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <select aria-label="Filter by project" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} className="max-w-[220px] rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
             <option value="All">All Projects</option>
+            {hasMissingProject && <option value="__missing__">Missing / Unassigned</option>}
             {commercialProjects.map((p) => <option key={p.id} value={p.id}>{p.projectCode} · {p.projectName}</option>)}
           </select>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as PaymentRecordStatus | 'All')} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+          <select aria-label="Filter by vendor" value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)} className="max-w-[220px] rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="All">All Vendors</option>
+            {hasMissingVendor && <option value="__missing__">Missing / Blank</option>}
+            {vendorOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+          <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as PaymentRecordStatus | 'All')} className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
             <option value="All">All Statuses</option>
             <option value="Draft">Draft</option>
             <option value="Posted">Posted</option>
             <option value="Reversed">Reversed</option>
           </select>
           <IncompleteOnlyChip active={incompleteOnly} count={incompleteCount} onToggle={() => setIncompleteOnly((v) => !v)} />
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+            >
+              <X className="h-3 w-3" /> Clear filters
+            </button>
+          )}
         </div>
-        <div className="text-xs text-slate-600">
+        <div className="text-xs text-slate-600 whitespace-nowrap">
+          <span className="mr-2 text-slate-500">{filtered.length} of {payments.length} shown</span>
           Net Posted Total: <strong className="tabular-nums text-emerald-700">{formatCurrency(totalPosted, settings)}</strong>
         </div>
       </div>
@@ -307,11 +394,11 @@ export const PaymentRegisterView: React.FC = () => {
             ) : (
               filtered.map((p) => (
                 <tr key={p.id} className={p.status === 'Reversed' ? 'bg-slate-50/70 text-slate-400' : 'hover:bg-slate-50'}>
-                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}<CompletenessBadge result={completenessById.get(p.id)} onClick={() => openFix(p)} /></td>
+                  <td className="px-3 py-2 font-semibold text-slate-900">{p.paymentRef}<CompletenessBadge result={completenessById.get(p.id)} onClick={canEdit ? () => openFix(p) : undefined} /></td>
                   <td className="px-3 py-2">{formatDateShort(p.paymentDate)}</td>
-                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'projectId')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'projectId')) openFix(p, 'projectId'); }} title="Click to fill missing detail">{projMap.get(p.projectId)?.projectName || '— missing'}</td>
-                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'vendorName')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'vendorName')) openFix(p, 'vendorName'); }} title="Click to fill missing detail">{p.vendorName || '— missing'}</td>
-                  <td className={`px-3 py-2 text-[11px] ${missingCellClass(completenessById.get(p.id), 'allocations')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(p.id)?.missing.some((x) => x.key === 'allocations')) openFix(p, 'allocations'); }} title="Click to fill missing detail">
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'projectId')}`} onClick={(e) => { e.stopPropagation(); if (canEdit && completenessById.get(p.id)?.missing.some((x) => x.key === 'projectId')) openFix(p, 'projectId'); }} title={canEdit ? 'Click to fill missing detail' : undefined}>{projMap.get(p.projectId)?.projectName || '— missing'}</td>
+                  <td className={`px-3 py-2 ${missingCellClass(completenessById.get(p.id), 'vendorName')}`} onClick={(e) => { e.stopPropagation(); if (canEdit && completenessById.get(p.id)?.missing.some((x) => x.key === 'vendorName')) openFix(p, 'vendorName'); }} title={canEdit ? 'Click to fill missing detail' : undefined}>{p.vendorName || '— missing'}</td>
+                  <td className={`px-3 py-2 text-[11px] ${missingCellClass(completenessById.get(p.id), 'allocations')}`} onClick={(e) => { e.stopPropagation(); if (canEdit && completenessById.get(p.id)?.missing.some((x) => x.key === 'allocations')) openFix(p, 'allocations'); }} title={canEdit ? 'Click to fill missing detail' : undefined}>
                     {(p.allocations || []).length === 0
                       ? <span className="font-medium text-red-700">Unallocated — missing PO link</span>
                       : p.allocations.map((a) => `${poMap.get(a.poId)?.poNumber || a.poId} (${formatCurrency(a.amount, settings)})`).join(', ')}
@@ -334,25 +421,29 @@ export const PaymentRegisterView: React.FC = () => {
                     </span>
                   </td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
-                    {p.status === 'Draft' && (
-                      <>
-                        <button type="button" onClick={() => openEdit(p)} className="rounded p-1 text-slate-500 hover:bg-slate-200" title="Edit Draft">
+                    {canEdit ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button type="button" onClick={() => openEdit(p)} className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900" title={`Edit ${p.status} Payment`}>
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
-                        <button type="button" onClick={() => setDeleteTarget(p)} className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-700" title="Delete Draft">
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </>
-                    )}
-                    {p.status === 'Posted' && !p.reversesPaymentId && (
-                      <button
-                        type="button"
-                        onClick={() => setReverseTarget(p)}
-                        className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-50"
-                        title="Create audit reversal record"
-                      >
-                        <RotateCcw className="h-3 w-3" /> Reverse
-                      </button>
+                        {p.status === 'Draft' && (
+                          <button type="button" onClick={() => setDeleteTarget(p)} className="rounded p-1 text-slate-500 hover:bg-red-50 hover:text-red-700" title="Delete Draft">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {p.status === 'Posted' && !p.reversesPaymentId && (
+                          <button
+                            type="button"
+                            onClick={() => setReverseTarget(p)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-50"
+                            title="Create audit reversal record"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Reverse
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[10px] text-slate-400">View only</span>
                     )}
                   </td>
                 </tr>
@@ -375,6 +466,14 @@ export const PaymentRegisterView: React.FC = () => {
         }
       >
         <div className="space-y-3">
+          {editing?.status === 'Posted' && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>
+                You are editing a <strong>Posted</strong> payment. Changes update PO outstanding balances immediately. Use <strong>Reverse</strong> from the register if you need a strict audit reversal trail.
+              </span>
+            </div>
+          )}
           {formError && <p className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{formError}</p>}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
@@ -390,11 +489,14 @@ export const PaymentRegisterView: React.FC = () => {
               <select value={status} onChange={(e) => setStatus(e.target.value as PaymentRecordStatus)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
                 <option value="Draft">Draft (does NOT reduce PO)</option>
                 <option value="Posted">Posted (actual paid)</option>
+                {(editing?.status === 'Reversed' || status === 'Reversed') && (
+                  <option value="Reversed">Reversed (audit record)</option>
+                )}
               </select>
             </div>
             <div className="sm:col-span-2">
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Project *</label>
-              <select value={projectId} onChange={(e) => { setProjectId(e.target.value); setAllocations([]); }} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+              <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
                 <option value="">Select Project…</option>
                 {commercialProjects.map((p) => <option key={p.id} value={p.id}>{p.projectCode} — {p.projectName}</option>)}
               </select>
@@ -407,7 +509,10 @@ export const PaymentRegisterView: React.FC = () => {
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Vendor / Payee *</label>
-              <input value={vendorName} onChange={(e) => setVendorName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <input list="payment-vendor-options" value={vendorName} onChange={(e) => setVendorName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+              <datalist id="payment-vendor-options">
+                {vendorOptions.map((v) => <option key={v} value={v} />)}
+              </datalist>
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Amount ({settings.currencySymbol}) *</label>
@@ -446,34 +551,55 @@ export const PaymentRegisterView: React.FC = () => {
               <p className="text-[11px] text-slate-500">No PO allocations yet — payment will be tracked as unallocated.</p>
             ) : (
               <div className="space-y-2">
-                {allocations.map((a, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <select
-                      value={a.poId}
-                      onChange={(e) =>
-                        setAllocations((prev) => prev.map((x, i) => (i === idx ? { ...x, poId: e.target.value } : x)))
-                      }
-                      className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                    >
-                      {eligiblePos.map((po) => (
-                        <option key={po.id} value={po.id}>{po.poNumber} · {po.vendorName}</option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={a.amount}
-                      onChange={(e) =>
-                        setAllocations((prev) => prev.map((x, i) => (i === idx ? { ...x, amount: safeNum(e.target.value) } : x)))
-                      }
-                      className="w-32 rounded border border-slate-300 bg-white px-2 py-1 text-right text-xs tabular-nums"
-                    />
-                    <button type="button" onClick={() => setAllocations((prev) => prev.filter((_, i) => i !== idx))} className="text-red-600 hover:underline text-xs">
-                      Remove
-                    </button>
-                  </div>
-                ))}
+                {hasCrossProjectAllocation && (
+                  <p className="rounded bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 border border-amber-200">
+                    One or more allocated POs belong to a different project. Update or remove them if needed.
+                  </p>
+                )}
+                {allocations.map((a, idx) => {
+                  const rowOptions = getAllocationPoOptions(a.poId);
+                  return (
+                    <div key={idx} className="flex items-center gap-2">
+                      <select
+                        value={a.poId}
+                        onChange={(e) =>
+                          setAllocations((prev) => prev.map((x, i) => (i === idx ? { ...x, poId: e.target.value } : x)))
+                        }
+                        className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                      >
+                        {!a.poId && <option value="">Select PO…</option>}
+                        {rowOptions.map((po) => {
+                          const flags: string[] = [];
+                          if (po.status === 'Cancelled') flags.push('Cancelled');
+                          if (projectId && po.projectId !== projectId) {
+                            flags.push(projMap.get(po.projectId)?.projectCode || 'Other project');
+                          }
+                          const suffix = flags.length ? ` (${flags.join(', ')})` : '';
+                          return (
+                            <option key={po.id} value={po.id}>
+                              {po.poNumber} · {po.vendorName}{suffix}
+                            </option>
+                          );
+                        })}
+                        {a.poId && !rowOptions.some((po) => po.id === a.poId) && (
+                          <option value={a.poId}>{a.poId} (Missing PO)</option>
+                        )}
+                      </select>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={a.amount}
+                        onChange={(e) =>
+                          setAllocations((prev) => prev.map((x, i) => (i === idx ? { ...x, amount: safeNum(e.target.value) } : x)))
+                        }
+                        className="w-32 rounded border border-slate-300 bg-white px-2 py-1 text-right text-xs tabular-nums"
+                      />
+                      <button type="button" onClick={() => setAllocations((prev) => prev.filter((_, i) => i !== idx))} className="text-red-600 hover:underline text-xs">
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
