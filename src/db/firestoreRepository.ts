@@ -137,6 +137,7 @@ function isUnavailableError(err: unknown): boolean {
 export interface AvailableWorkspace { id: string; name: string; memberCount: number; invited: boolean; }
 export interface WorkspaceMeta {
   workspaceId: string;
+  lookupNote?: string;
   name?: string;
   availableWorkspaces?: AvailableWorkspace[];
   ownerId: string;
@@ -1109,10 +1110,12 @@ export const firestoreRepository = {
 
     let lookupFailed = false;
     let sharedLookupFailed = false;
-    if (emailLower) {
+    let sharedAccessNote = '';
+    const emailVariants = Array.from(new Set([emailLower, (email || '').trim()].filter(Boolean)));
+    for (const variant of emailVariants) {
       try {
         const invSnap = await getDocs(
-          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', emailLower), limit(20))
+          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', variant), limit(20))
         );
         invSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, true));
       } catch (err) {
@@ -1136,7 +1139,7 @@ export const firestoreRepository = {
       ['owner', query(collection(db, 'workspaces'), where('ownerId', '==', uid), limit(20))],
       ['viewer', query(collection(db, 'workspaces'), where('viewerIds', 'array-contains', uid), limit(20))],
     ];
-    if (emailLower) extraQueries.push(['viewerEmail', query(collection(db, 'workspaces'), where('viewerEmails', 'array-contains', emailLower), limit(20))]);
+    emailVariants.forEach((v) => extraQueries.push(['viewerEmail', query(collection(db, 'workspaces'), where('viewerEmails', 'array-contains', v), limit(20))]));
     for (const [label, q] of extraQueries) {
       try {
         const snap = await getDocs(q);
@@ -1150,6 +1153,7 @@ export const firestoreRepository = {
         const sharedSnap = await getDoc(doc(db, 'workspaces', SHARED_TEAM_WORKSPACE_ID));
         if (sharedSnap.exists()) {
           const data = sharedSnap.data() as Record<string, unknown>;
+          if (!qualifies(data)) sharedAccessNote = 'Shared Team Workspace found but this account is not a member/invitee — owner must invite ' + emailLower;
           if (qualifies(data)) {
             const invitedEmails = Array.isArray(data.invitedEmails)
               ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
@@ -1162,10 +1166,19 @@ export const firestoreRepository = {
         // else (offline/unavailable) may hide the shared workspace: retry
         // resolution rather than flipping to a personal workspace.
         const code = (err as { code?: string })?.code || '';
-        if (!code.includes('permission-denied')) sharedLookupFailed = true;
+        if (code.includes('permission-denied')) sharedAccessNote = 'Shared Team Workspace exists but access denied for ' + emailLower + ' — owner must invite this email / deploy firestore.rules'; else sharedLookupFailed = true;
       }
     }
 
+    // Direct-fetch persisted/manual workspace (queries can miss it)
+    for (const directId of [persistedId, manualId]) {
+      if (directId && !docsById.has(directId)) {
+        try {
+          const snap = await getDoc(doc(db, 'workspaces', directId));
+          if (snap.exists()) { const data = snap.data() as Record<string, unknown>; if (qualifies(data)) addDoc(directId, data, false); }
+        } catch { /* ignore */ }
+      }
+    }
     if (
       shouldRetryWorkspaceResolve({
         candidateIds: Array.from(docsById.keys()),
@@ -1231,6 +1244,7 @@ export const firestoreRepository = {
         }
         persist(target.id); // shared/manual choice overwrites stale persisted personal id
         return {
+          lookupNote: sharedAccessNote || undefined,
           workspaceId: target.id,
           name: workspaceDisplayName(target.id, d.ownerId as string, uid),
           availableWorkspaces: candidates.map((c) => ({ id: c.id, name: workspaceDisplayName(c.id, (docsById.get(c.id)?.data.ownerId as string) || null, uid), memberCount: c.memberCount, invited: c.invited })),

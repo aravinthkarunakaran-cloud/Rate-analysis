@@ -222,7 +222,7 @@ export const SettingsView: React.FC = () => {
                   Active Workspace ID
                 </div>
                 <div className="mt-1 text-xs font-semibold text-slate-900">{workspaceMeta.name || activeWorkspaceId}</div>
-                {(workspaceMeta.availableWorkspaces?.length || 0) > 1 && (
+                {(workspaceMeta.availableWorkspaces?.length || 0) >= 1 && (
                   <select aria-label="Switch workspace" value={workspaceMeta.workspaceId}
                     onChange={(e) => switchWorkspace(e.target.value)}
                     className="mt-1.5 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs">

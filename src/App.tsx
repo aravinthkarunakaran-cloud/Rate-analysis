@@ -421,7 +421,7 @@ export default function App() {
                       <div className="truncate text-[11px] font-semibold text-slate-200" title={workspaceMeta.workspaceId}>
                         {workspaceMeta.name || workspaceMeta.workspaceId}
                       </div>
-                      {(workspaceMeta.availableWorkspaces?.length || 0) > 1 && (
+                      {(workspaceMeta.availableWorkspaces?.length || 0) >= 1 && (
                         <select
                           aria-label="Switch workspace"
                           value={workspaceMeta.workspaceId}
@@ -434,6 +434,9 @@ export default function App() {
                         </select>
                       )}
                     </div>
+                  )}
+                  {workspaceMeta?.lookupNote && (
+                    <div className="mt-1 text-[10px] font-medium text-amber-300">{workspaceMeta.lookupNote}</div>
                   )}
                   {saveStatus === 'error' && (
                     <div className="mt-1 text-[10px] font-medium text-red-300">
