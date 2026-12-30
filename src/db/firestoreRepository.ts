@@ -34,6 +34,7 @@ import {
   RateAnalysisRecord,
 } from '../types';
 import { DEFAULT_SETTINGS } from './database';
+import { COLLECTION_LIMITS } from '../utils/recordCounts';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase/client';
 import {
   mergeLabourRecord,
@@ -1205,7 +1206,7 @@ export const firestoreRepository = {
     const matPath = `${wsPath}/materials`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, matPath), limit(500)),
+        query(collection(db, matPath), limit(COLLECTION_LIMITS.materials)),
         (snap) => {
           const items: MaterialRecord[] = snap.docs.map((docSnap) => {
             const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1231,7 +1232,7 @@ export const firestoreRepository = {
     const labPath = `${wsPath}/labour`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, labPath), limit(500)),
+        query(collection(db, labPath), limit(COLLECTION_LIMITS.labour)),
         (snap) => {
           const items: LabourRecord[] = snap.docs.map((docSnap) => {
             const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1257,7 +1258,7 @@ export const firestoreRepository = {
     const raPath = `${wsPath}/analyses`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, raPath), limit(500)),
+        query(collection(db, raPath), limit(COLLECTION_LIMITS.analyses)),
         (snap) => {
           const items: RateAnalysisRecord[] = snap.docs.map((docSnap) => {
             const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1283,7 +1284,7 @@ export const firestoreRepository = {
     const ccPath = `${wsPath}/customColumns`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, ccPath), limit(100)),
+        query(collection(db, ccPath), limit(COLLECTION_LIMITS.customColumns)),
         (snap) => {
           const items: CustomColumnDefinition[] = snap.docs.map((docSnap) => {
             const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1318,7 +1319,7 @@ export const firestoreRepository = {
       const qPath = `${wsPath}/quotes`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, qPath), limit(1000)),
+          query(collection(db, qPath), limit(COLLECTION_LIMITS.quotes)),
           (snap) => {
             const items: QuoteRecord[] = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1345,7 +1346,7 @@ export const firestoreRepository = {
       const pPath = `${wsPath}/commercialProjects`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, pPath), limit(1000)),
+          query(collection(db, pPath), limit(COLLECTION_LIMITS.commercialProjects)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1370,7 +1371,7 @@ export const firestoreRepository = {
       const poPath = `${wsPath}/purchaseOrders`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, poPath), limit(2000)),
+          query(collection(db, poPath), limit(COLLECTION_LIMITS.purchaseOrders)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1395,7 +1396,7 @@ export const firestoreRepository = {
       const payPath = `${wsPath}/payments`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, payPath), limit(2500)),
+          query(collection(db, payPath), limit(COLLECTION_LIMITS.payments)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1420,7 +1421,7 @@ export const firestoreRepository = {
       const ocPath = `${wsPath}/otherCosts`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, ocPath), limit(2000)),
+          query(collection(db, ocPath), limit(COLLECTION_LIMITS.otherCosts)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1445,7 +1446,7 @@ export const firestoreRepository = {
       const prPath = `${wsPath}/paymentRequests`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, prPath), limit(2000)),
+          query(collection(db, prPath), limit(COLLECTION_LIMITS.paymentRequests)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
@@ -1470,7 +1471,7 @@ export const firestoreRepository = {
       const pcPath = `${wsPath}/pettyCashEntries`;
       unsubs.push(
         onSnapshot(
-          query(collection(db, pcPath), limit(2000)),
+          query(collection(db, pcPath), limit(COLLECTION_LIMITS.pettyCashEntries)),
           (snap) => {
             const items = snap.docs.map((docSnap) => {
               const d = docSnap.data({ serverTimestamps: 'estimate' });
