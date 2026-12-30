@@ -34,7 +34,7 @@ import {
   RateAnalysisRecord,
 } from '../types';
 import { DEFAULT_SETTINGS } from './database';
-import { db, handleFirestoreError, OperationType } from '../firebase/client';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase/client';
 import {
   mergeLabourRecord,
   mergeMaterialRecord,
@@ -2628,8 +2628,67 @@ export const firestoreRepository = {
       );
     });
 
+    const diagnosePayload = (op: BatchOp): string => {
+      const p = op.fullPayload;
+      const issues: string[] = [];
+      if (op.collection === 'materials') {
+        const expected = [
+          'ownerId', 'id', 'materialCode', 'name', 'specification',
+          'category', 'unit', 'baseRate', 'gstPercent', 'supplier',
+          'brand', 'remarks', 'customFields', 'rateHistory',
+          'createdAt', 'updatedAt',
+        ];
+        const keys = Object.keys(p);
+        const missing = expected.filter((k) => !keys.includes(k));
+        const extra = keys.filter((k) => !expected.includes(k));
+        if (missing.length) issues.push(`missingKeys=${missing.join(',')}`);
+        if (extra.length) issues.push(`extraKeys=${extra.join(',')}`);
+        const strLimits: Array<[string, number, number]> = [
+          ['materialCode', 0, 64],
+          ['name', 1, 240],
+          ['specification', 0, 1200],
+          ['category', 0, 120],
+          ['unit', 1, 32],
+          ['supplier', 0, 160],
+          ['brand', 0, 120],
+          ['remarks', 0, 600],
+        ];
+        for (const [k, min, max] of strLimits) {
+          const v = p[k];
+          if (typeof v !== 'string') issues.push(`${k}:notString(${typeof v})`);
+          else if (v.length < min || v.length > max) issues.push(`${k}:len=${v.length}(${min}..${max})`);
+        }
+        if (typeof p.baseRate !== 'number' || !Number.isFinite(p.baseRate) || p.baseRate < 0) {
+          issues.push(`baseRate:${String(p.baseRate)}`);
+        }
+        if (
+          typeof p.gstPercent !== 'number' ||
+          !Number.isFinite(p.gstPercent) ||
+          p.gstPercent < 0 ||
+          p.gstPercent > 100
+        ) {
+          issues.push(`gstPercent:${String(p.gstPercent)}`);
+        }
+        if (!p.customFields || typeof p.customFields !== 'object' || Array.isArray(p.customFields)) {
+          issues.push(`customFields:${typeof p.customFields}`);
+        }
+        if (!Array.isArray(p.rateHistory)) {
+          issues.push(`rateHistory:${typeof p.rateHistory}`);
+        } else if (p.rateHistory.length > 100) {
+          issues.push(`rateHistory:len=${p.rateHistory.length}`);
+        } else if (
+          p.rateHistory.length > 0 &&
+          (!p.rateHistory[0] || typeof p.rateHistory[0] !== 'object' || Array.isArray(p.rateHistory[0]))
+        ) {
+          issues.push(`rateHistory[0]:${typeof p.rateHistory[0]}`);
+        }
+        if (p.ownerId !== actorUid) issues.push(`ownerIdMismatch=${String(p.ownerId)}!=${actorUid}`);
+      }
+      return issues.length ? issues.join(';') : 'payloadChecksOk';
+    };
+
     // Helper that heals a single failing op if its create/update classification was stale
-    // or pinpoints the exact offending document path and keys.
+    // or pinpoints the exact offending document, workspace state, token claim, and payload check.
     const commitSingleWithHeal = async (op: BatchOp): Promise<void> => {
       try {
         if (op.isCreate) {
@@ -2639,28 +2698,70 @@ export const firestoreRepository = {
         }
       } catch (err) {
         if (isPermissionDeniedError(err)) {
-          // Double-check live doc state once: if a doc actually existed when we tried setDoc,
-          // retry strictly as updateDoc (preserving immutable ownerId/id/createdAt).
+          const diagParts: string[] = [
+            `op=${op.isCreate ? 'create' : 'update'}`,
+            `ownerId=${String(op.fullPayload.ownerId ?? '')}`,
+          ];
           try {
             const liveSnap = await getDoc(op.ref);
-            if (liveSnap.exists() && op.isCreate) {
+            diagParts.push(`liveExists=${liveSnap.exists()}`);
+            if (liveSnap.exists()) {
               const d = liveSnap.data();
-              if (d.createdAt instanceof Timestamp) {
+              const liveOwner = typeof d.ownerId === 'string' ? d.ownerId : '';
+              const hasCreatedTs = d.createdAt instanceof Timestamp;
+              if (hasCreatedTs) {
                 docMetaCache.set(op.docPath, {
-                  createdAt: d.createdAt,
-                  ownerId: typeof d.ownerId === 'string' ? d.ownerId : actorUid,
+                  createdAt: d.createdAt as Timestamp,
+                  ownerId: liveOwner || actorUid,
                 });
               }
-              await updateDoc(op.ref, stripImmutableFields(op.fullPayload));
-              return;
+              diagParts.push(`liveOwner=${liveOwner}`, `liveCreatedTs=${hasCreatedTs}`);
+              if (op.isCreate) {
+                try {
+                  await updateDoc(op.ref, stripImmutableFields(op.fullPayload));
+                  return;
+                } catch (healErr) {
+                  diagParts.push(`healErr=${healErr instanceof Error ? healErr.message : String(healErr)}`);
+                  diagParts.push(`liveKeys=${Object.keys(d).sort().join(',')}`);
+                }
+              } else {
+                diagParts.push(`liveKeys=${Object.keys(d).sort().join(',')}`);
+              }
             }
-          } catch {
-            // Fall through to report original error with exact path
+          } catch (readErr) {
+            diagParts.push(`liveReadErr=${readErr instanceof Error ? readErr.message : String(readErr)}`);
           }
+
+          try {
+            const wsSnap = await getDoc(doc(db, wsPath));
+            diagParts.push(`wsExists=${wsSnap.exists()}`);
+            if (wsSnap.exists()) {
+              const ws = wsSnap.data();
+              const members = Array.isArray(ws.memberIds) ? ws.memberIds : null;
+              const viewers = Array.isArray(ws.viewerIds) ? ws.viewerIds : null;
+              diagParts.push(
+                `wsOwner=${String(ws.ownerId ?? '')}`,
+                `wsMembers=${members ? members.length : typeof ws.memberIds}`,
+                `inMembers=${members ? members.includes(actorUid) : 'na'}`,
+                `inViewers=${viewers ? viewers.includes(actorUid) : 'none'}`
+              );
+            }
+          } catch (wsErr) {
+            diagParts.push(`wsReadErr=${wsErr instanceof Error ? wsErr.message : String(wsErr)}`);
+          }
+
+          try {
+            const tok = await auth.currentUser?.getIdTokenResult();
+            diagParts.push(`tokVerified=${String(tok?.claims?.email_verified)}`);
+          } catch {
+            diagParts.push('tokErr=1');
+          }
+
+          diagParts.push(diagnosePayload(op));
           handleFirestoreError(
             err,
             op.isCreate ? OperationType.CREATE : OperationType.UPDATE,
-            `${op.docPath} (op=${op.isCreate ? 'create' : 'update'}, ownerId=${String(op.fullPayload.ownerId ?? '')})`
+            `${op.docPath} (${diagParts.join(' | ')})`
           );
         }
         handleFirestoreError(err, op.isCreate ? OperationType.CREATE : OperationType.UPDATE, op.docPath);
