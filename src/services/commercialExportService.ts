@@ -1222,6 +1222,12 @@ export function buildCommercialImportPreview(
 } {
   const getVal = (row: Record<string, unknown>, key: string) =>
     mapping[key] ? row[mapping[key]] : '';
+  // Update-mode safety (same rule as master import): a blank or unmapped
+  // cell must never overwrite a filled existing value. The PO-register
+  // import of the GST correction blanked description/due date and reset
+  // status/date to defaults because the whole record was replaced.
+  const hasVal = (row: Record<string, unknown>, key: string) =>
+    Boolean(mapping[key]) && String(row[mapping[key]] ?? '').trim() !== '';
   const ts = nowIso();
 
   if (entity === 'projects') {
@@ -1259,6 +1265,21 @@ export function buildCommercialImportPreview(
         updatedAt: ts,
       };
       if (rawStatus && status !== rawStatus) warnings.push(`Unknown status "${rawStatus}" defaulted to Active.`);
+      if (dup) {
+        if (!hasVal(row, 'projectCode')) record.projectCode = dup.projectCode;
+        if (!hasVal(row, 'clientName')) record.clientName = dup.clientName;
+        if (!hasVal(row, 'location')) record.location = dup.location;
+        if (!hasVal(row, 'projectManager')) record.projectManager = dup.projectManager;
+        if (!hasVal(row, 'awardedValue')) record.awardedValue = dup.awardedValue;
+        if (!hasVal(row, 'approvedVariationValue')) record.approvedVariationValue = dup.approvedVariationValue;
+        if (!hasVal(row, 'targetBudget')) record.targetBudget = dup.targetBudget;
+        if (!hasVal(row, 'startDate')) record.startDate = dup.startDate;
+        if (!hasVal(row, 'expectedCompletionDate')) record.expectedCompletionDate = dup.expectedCompletionDate;
+        if (!hasVal(row, 'status')) record.status = dup.status;
+        if (!hasVal(row, 'remarks')) record.remarks = dup.remarks;
+        record.customFields = dup.customFields;
+        record.createdAt = dup.createdAt;
+      }
       return {
         rowNumber: i + 2,
         record,
@@ -1283,14 +1304,20 @@ export function buildCommercialImportPreview(
       if (!poNumber) errors.push('PO Number is required.');
       if (!matchedProj) errors.push(`Project "${projRef}" not found.`);
       if (!vendor) errors.push('Vendor Name is required.');
-      const vals = calculatePoValues({
-        valueBeforeGst: safeNum(getVal(row, 'valueBeforeGst')),
-        gstRate: safeNum(getVal(row, 'gstRate') ?? 18),
-        adjustmentAmount: safeNum(getVal(row, 'adjustmentAmount')),
-      });
       const dup = context.purchaseOrders.find(
         (p) => p.poNumber.trim().toLowerCase() === poNumber.toLowerCase()
       );
+      const vals = calculatePoValues({
+        valueBeforeGst: hasVal(row, 'valueBeforeGst')
+          ? safeNum(getVal(row, 'valueBeforeGst'))
+          : dup?.valueBeforeGst ?? 0,
+        gstRate: hasVal(row, 'gstRate')
+          ? safeNum(getVal(row, 'gstRate'))
+          : dup?.gstRate ?? 18,
+        adjustmentAmount: hasVal(row, 'adjustmentAmount')
+          ? safeNum(getVal(row, 'adjustmentAmount'))
+          : dup?.adjustmentAmount ?? 0,
+      });
       const rawStatus = String(getVal(row, 'status') ?? '').trim();
       const status =
         PO_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) || 'Open';
@@ -1308,6 +1335,17 @@ export function buildCommercialImportPreview(
         createdAt: ts,
         updatedAt: ts,
       };
+      if (dup) {
+        if (!hasVal(row, 'poDate')) record.poDate = dup.poDate;
+        if (!hasVal(row, 'projectRef')) record.projectId = dup.projectId;
+        if (!hasVal(row, 'vendorName')) record.vendorName = dup.vendorName;
+        if (!hasVal(row, 'description')) record.description = dup.description;
+        if (!hasVal(row, 'requiredPaymentDate')) record.requiredPaymentDate = dup.requiredPaymentDate;
+        if (!hasVal(row, 'status')) record.status = dup.status;
+        if (!hasVal(row, 'remarks')) record.remarks = dup.remarks;
+        record.vendorContact = dup.vendorContact;
+        record.createdAt = dup.createdAt;
+      }
       return {
         rowNumber: i + 2,
         record,
@@ -1366,6 +1404,20 @@ export function buildCommercialImportPreview(
         createdAt: ts,
         updatedAt: ts,
       };
+      if (dup) {
+        if (!hasVal(row, 'paymentDate')) record.paymentDate = dup.paymentDate;
+        if (!hasVal(row, 'projectRef')) record.projectId = dup.projectId;
+        if (!hasVal(row, 'vendorName')) record.vendorName = dup.vendorName;
+        if (!hasVal(row, 'description')) record.description = dup.description;
+        if (!hasVal(row, 'category')) record.category = dup.category;
+        if (!hasVal(row, 'amount')) record.amount = dup.amount;
+        if (!hasVal(row, 'method')) record.method = dup.method;
+        if (!hasVal(row, 'transactionRef')) record.transactionRef = dup.transactionRef;
+        if (!hasVal(row, 'status')) record.status = dup.status;
+        if (!hasVal(row, 'poNumber')) record.allocations = dup.allocations;
+        if (!hasVal(row, 'remarks')) record.remarks = dup.remarks;
+        record.createdAt = dup.createdAt;
+      }
       return {
         rowNumber: i + 2,
         record,
@@ -1424,6 +1476,24 @@ export function buildCommercialImportPreview(
       createdAt: ts,
       updatedAt: ts,
     };
+    if (dup) {
+      if (!hasVal(row, 'costDate')) record.costDate = dup.costDate;
+      if (!hasVal(row, 'projectRef')) record.projectId = dup.projectId;
+      if (!hasVal(row, 'category')) record.category = dup.category;
+      if (!hasVal(row, 'description')) record.description = dup.description;
+      if (!hasVal(row, 'vendorName')) record.vendorName = dup.vendorName;
+      if (!hasVal(row, 'paidBy')) record.paidBy = dup.paidBy;
+      if (!hasVal(row, 'amountBeforeGst') && !hasVal(row, 'gstAmount')) {
+        record.amountBeforeGst = dup.amountBeforeGst;
+        record.gstAmount = dup.gstAmount;
+        record.totalAmount = dup.totalAmount;
+      }
+      if (!hasVal(row, 'includeInMargin')) record.includeInMargin = dup.includeInMargin;
+      if (!hasVal(row, 'entryType')) record.entryType = dup.entryType;
+      if (!hasVal(row, 'poNumber')) record.linkedPoId = dup.linkedPoId;
+      if (!hasVal(row, 'remarks')) record.remarks = dup.remarks;
+      record.createdAt = dup.createdAt;
+    }
     return {
       rowNumber: i + 2,
       record,
