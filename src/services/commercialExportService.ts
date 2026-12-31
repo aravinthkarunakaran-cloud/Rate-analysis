@@ -1078,6 +1078,16 @@ function normHdr(s: string): string {
   return String(s || '').toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
 }
 
+const KNOWN_IMPORT_HEADERS = new Set([
+  'record type', 'ref code', 'date', 'project code', 'project name', 'client name',
+  'location', 'project manager', 'vendor payee', 'vendor name', 'vendor', 'paid by holder',
+  'paid by', 'holder', 'category', 'description', 'amount before gst', 'amount',
+  'gst rate %', 'gst rate', 'gst amount', 'approved variation', 'target budget',
+  'end due date', 'due date', 'po number link', 'po number', 'payment method',
+  'transaction ref', 'entry type', 'include in margin', 'status', 'remarks',
+  'awarded value', 'payment ref', 'cost ref', 'entry ref', 'project id',
+]);
+
 export async function parseCommercialSpreadsheet(file: File): Promise<{
   headers: string[];
   rows: Record<string, unknown>[];
@@ -1085,21 +1095,45 @@ export async function parseCommercialSpreadsheet(file: File): Promise<{
 }> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array', cellDates: false });
-  const sheetName = wb.SheetNames[0];
-  const ws = wb.Sheets[sheetName];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
-  if (matrix.length === 0) return { headers: [], rows: [], sheetName };
 
-  // Find first non-empty row with >= 2 filled cells as header
-  let hdrIdx = 0;
-  for (let i = 0; i < Math.min(matrix.length, 10); i++) {
-    const filled = (matrix[i] || []).filter((c) => String(c ?? '').trim() !== '').length;
-    if (filled >= 2) {
-      hdrIdx = i;
-      break;
+  // Pick the sheet + header row with the most recognized import columns.
+  // (First sheet may be a cover/guide; first filled row may be a title.)
+  let best: { sheetName: string; matrix: unknown[][]; hdrIdx: number; score: number } | null = null;
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+    for (let i = 0; i < Math.min(matrix.length, 10); i++) {
+      const cells = (matrix[i] || []).map((c) => normHdr(String(c ?? '')));
+      const score = cells.filter((c) => KNOWN_IMPORT_HEADERS.has(c)).length;
+      if (!best || score > best.score) best = { sheetName: name, matrix, hdrIdx: i, score };
     }
   }
-  const rawHeaders = (matrix[hdrIdx] || []).map((h, i) => String(h ?? '').trim() || `Column ${i + 1}`);
+  if (!best || best.matrix.length === 0) {
+    return { headers: [], rows: [], sheetName: wb.SheetNames[0] || '' };
+  }
+  const { sheetName, matrix } = best;
+  let hdrIdx = best.hdrIdx;
+  if (best.score === 0) {
+    // No recognized headers anywhere: fall back to first row with >= 2 filled cells.
+    hdrIdx = 0;
+    for (let i = 0; i < Math.min(matrix.length, 10); i++) {
+      const filled = (matrix[i] || []).filter((c) => String(c ?? '').trim() !== '').length;
+      if (filled >= 2) {
+        hdrIdx = i;
+        break;
+      }
+    }
+  }
+  // Duplicate header names must not overwrite each other (last column used
+  // to silently win): suffix repeats so the first column keeps its name.
+  const seenHeaders = new Map<string, number>();
+  const rawHeaders = (matrix[hdrIdx] || []).map((h, i) => {
+    const base = String(h ?? '').trim() || `Column ${i + 1}`;
+    const count = (seenHeaders.get(base.toLowerCase()) || 0) + 1;
+    seenHeaders.set(base.toLowerCase(), count);
+    return count > 1 ? `${base} (${count})` : base;
+  });
   const rows: Record<string, unknown>[] = [];
   for (let i = hdrIdx + 1; i < matrix.length; i++) {
     const arr = matrix[i] || [];
@@ -1120,12 +1154,24 @@ export function autoMapCommercialHeaders(
   const mapping: Record<string, string> = {};
   const specs = COMMERCIAL_IMPORT_SCHEMAS[entity];
   const used = new Set<string>();
+  // Exact alias match first, in alias-priority order. Substring matching
+  // with short aliases ("code", "id", "name") mapped Project Code -> Ref
+  // Code and End / Due Date -> Date.
   for (const spec of specs) {
-    const hit = headers.find((h) => {
-      if (used.has(h)) return false;
-      const nh = normHdr(h);
-      return spec.aliases.some((a) => nh === a || nh.includes(a));
-    });
+    let hit: string | undefined;
+    for (const alias of spec.aliases) {
+      hit = headers.find((h) => !used.has(h) && normHdr(h) === alias);
+      if (hit) break;
+    }
+    if (!hit) {
+      for (const alias of spec.aliases) {
+        if (alias.length < 5) continue;
+        hit = headers.find(
+          (h) => !used.has(h) && ` ${normHdr(h)} `.includes(` ${alias} `)
+        );
+        if (hit) break;
+      }
+    }
     if (hit) {
       mapping[spec.key] = hit;
       used.add(hit);

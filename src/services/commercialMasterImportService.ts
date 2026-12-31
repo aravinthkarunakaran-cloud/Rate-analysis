@@ -318,21 +318,100 @@ const COLUMN_ALIASES: Record<string, string[]> = {
   remarks: ['remarks', 'notes', 'comment', 'comments'],
 };
 
+// Generic one-word aliases must never substring-match another column:
+// "Project Code" is not the Ref Code, "End / Due Date" is not the Date,
+// "GST Amount" is not the Amount, "Transaction Ref" is not the Ref Code.
+const GENERIC_ALIASES = new Set([
+  'code', 'id', 'ref', 'date', 'amount', 'project', 'name', 'site', 'firm',
+  'lead', 'head', 'party', 'person', 'mode', 'state', 'margin', 'other',
+  'type', 'value', 'budget', 'manager', 'holder', 'vendor', 'payee',
+  'client', 'location', 'category', 'status', 'method', 'description',
+  'remarks', 'notes', 'voucher', 'customer', 'supplier', 'city', 'address',
+  'scope', 'item', 'register', 'module', 'section', 'classification',
+]);
+
 function resolveCell(row: Record<string, unknown>, fieldKey: keyof typeof COLUMN_ALIASES): unknown {
   const aliases = COLUMN_ALIASES[fieldKey];
-  const entries = Object.entries(row);
-  // First pass: exact normalized match
-  for (const [k, v] of entries) {
-    const nk = normHdr(k);
-    if (aliases.includes(nk)) return v;
+  const entries = Object.entries(row).map(([k, v]) => [normHdr(k), v] as const);
+  // Exact match, in alias-priority order (not column order), so
+  // "Amount Before GST" beats a plain "Amount" column wherever it sits.
+  for (const alias of aliases) {
+    const hit = entries.find(([nk]) => nk === alias);
+    if (hit) return hit[1];
   }
-  // Second pass: substring match for longer aliases
-  for (const [k, v] of entries) {
-    const nk = normHdr(k);
-    if (aliases.some((a) => a.length >= 4 && nk.includes(a))) return v;
+  // Substring match only for specific multi-word aliases, on word boundaries.
+  for (const alias of aliases) {
+    if (alias.length < 5 || GENERIC_ALIASES.has(alias)) continue;
+    const hit = entries.find(([nk]) => ` ${nk} `.includes(` ${alias} `));
+    if (hit) return hit[1];
   }
   return '';
 }
+
+const cellStr = (row: Record<string, unknown>, key: keyof typeof COLUMN_ALIASES): string =>
+  String(resolveCell(row, key) ?? '').trim();
+
+// Sheet synonyms -> canonical values. Unrecognized non-blank values warn
+// instead of silently defaulting (a Labour payment defaulted to Material
+// reads as a red "unallocated" missing item).
+function matchEnum<T extends string>(
+  raw: string,
+  allowed: readonly T[],
+  synonyms: Record<string, T>,
+): { value: T | null; recognized: boolean } {
+  const key = raw.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+  if (!key) return { value: null, recognized: true };
+  const exact = allowed.find((a) => a.toLowerCase() === key);
+  if (exact) return { value: exact, recognized: true };
+  if (synonyms[key]) return { value: synonyms[key], recognized: true };
+  return { value: null, recognized: false };
+}
+
+const PROJECT_STATUS_SYNONYMS: Record<string, CommercialProject['status']> = {
+  complete: 'Completed', done: 'Completed', finished: 'Completed', close: 'Closed',
+  hold: 'On Hold', 'on-hold': 'On Hold', running: 'Active', ongoing: 'Active', live: 'Active',
+};
+const PO_STATUS_SYNONYMS: Record<string, PurchaseOrder['status']> = {
+  paid: 'Fully Paid', 'full paid': 'Fully Paid', partial: 'Partially Paid',
+  'part paid': 'Partially Paid', cancel: 'Cancelled', canceled: 'Cancelled',
+  void: 'Cancelled', pending: 'Open', issued: 'Open',
+};
+const PAYMENT_CATEGORY_SYNONYMS: Record<string, PaymentRecord['category']> = {
+  materials: 'Material', 'material supply': 'Material', labor: 'Labour',
+  'labour payment': 'Labour', wages: 'Labour', subcontractor: 'Subcontract',
+  'sub contract': 'Subcontract', transportation: 'Transport', freight: 'Transport',
+  'site expenses': 'Site Expense', 'site exp': 'Site Expense', misc: 'Other',
+};
+const OTHER_COST_CATEGORY_SYNONYMS: Record<string, OtherProjectCost['category']> = {
+  'site expense': 'Site Expenses', 'site exp': 'Site Expenses', labor: 'Labour',
+  wages: 'Labour', subcontractor: 'Subcontract', 'sub contract': 'Subcontract',
+  transportation: 'Transport', freight: 'Transport', materials: 'Other',
+  material: 'Other', misc: 'Other',
+};
+
+function matchMethod(raw: string): { value: PaymentRecord['method'] | null; recognized: boolean } {
+  const key = raw.trim().toLowerCase();
+  if (!key) return { value: null, recognized: true };
+  const exact = PAYMENT_METHODS.find((m) => m.toLowerCase() === key);
+  if (exact) return { value: exact, recognized: true };
+  if (key.includes('cash')) return { value: 'Cash', recognized: true };
+  if (key.includes('cheque') || key.includes('check') || key === 'dd') {
+    return { value: 'Cheque', recognized: true };
+  }
+  if (key.includes('neft')) return { value: 'NEFT', recognized: true };
+  if (key.includes('rtgs')) return { value: 'RTGS', recognized: true };
+  if (key.includes('imps')) return { value: 'IMPS', recognized: true };
+  if (key.includes('upi') || key.includes('gpay') || key.includes('phonepe') ||
+      key.includes('bank') || key.includes('transfer') || key === 'ft') {
+    return { value: 'Bank Transfer', recognized: true };
+  }
+  if (key === 'other') return { value: 'Other', recognized: true };
+  return { value: null, recognized: false };
+}
+
+// Excel %-formatted cells arrive as fractions (0.18 for 18%).
+const normalizeGstRate = (rate: number): number =>
+  rate > 0 && rate < 1 ? round2(rate * 100) : Math.max(0, rate);
 
 export interface MasterImportPreviewItem<T> {
   rowNumber: number;
@@ -357,32 +436,49 @@ export interface MasterCommercialImportPlan {
   totalDuplicates: number;
 }
 
+const normKey = (v: string): string => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+
 function findProjectMatch(
   code: string,
   name: string,
   pool: CommercialProject[]
 ): CommercialProject | undefined {
-  const c = code.trim().toLowerCase();
-  const n = name.trim().toLowerCase();
+  const c = normKey(code);
+  const n = normKey(name);
   if (c) {
-    const byCode = pool.find(
-      (p) => p.projectCode.trim().toLowerCase() === c || p.id.toLowerCase() === c
-    );
+    const byCode = pool.find((p) => normKey(p.projectCode) === c || normKey(p.id) === c);
     if (byCode) return byCode;
   }
   if (n) {
-    const byName = pool.find(
-      (p) => p.projectName.trim().toLowerCase() === n || p.projectCode.trim().toLowerCase() === n
-    );
-    if (byName) return byName;
+    return pool.find((p) => normKey(p.projectName) === n || normKey(p.projectCode) === n);
   }
   return undefined;
 }
 
-function findPoMatch(poRef: string, pool: PurchaseOrder[]): PurchaseOrder | undefined {
-  const clean = poRef.trim().toLowerCase();
+function findPoMatch(
+  poRef: string,
+  pool: PurchaseOrder[],
+  projectId?: string
+): PurchaseOrder | undefined {
+  const clean = poRef.trim().toLowerCase().replace(/^#/, '');
   if (!clean) return undefined;
-  return pool.find((p) => p.poNumber.trim().toLowerCase() === clean || p.id.toLowerCase() === clean);
+  let candidates = pool.filter(
+    (p) => p.poNumber.trim().toLowerCase() === clean || p.id.toLowerCase() === clean
+  );
+  if (candidates.length === 0 && /\d/.test(clean)) {
+    // Bare number link ("601") for an entity-prefixed PO ("AITI-601").
+    candidates = pool.filter((p) => {
+      const num = p.poNumber.trim().toLowerCase();
+      return num.endsWith(`-${clean}`) || num.endsWith(`/${clean}`);
+    });
+  }
+  if (candidates.length === 0) return undefined;
+  // Same PO number can exist under different projects/entities: the payment's
+  // own project wins; otherwise the most recently imported row wins.
+  return (
+    candidates.find((p) => projectId && p.projectId === projectId) ||
+    candidates[candidates.length - 1]
+  );
 }
 
 /**
@@ -438,55 +534,115 @@ export function buildCommercialMasterImportPlan(
   const costCodes = existing.otherCosts.map((c) => c.costRef);
   const pcCodes = existing.pettyCashEntries.map((c) => c.entryRef);
 
+  // Update mode must never blank out data already in the app (often filled
+  // via the missing-data modal) just because the sheet cell is empty.
+  // Blank sheet cell = "not provided", not "clear this field".
+  const updating = strategy === 'update';
+  const keepStr = (imported: string, existingValue?: string): string =>
+    imported || (updating ? existingValue || '' : '');
+  const keepNum = (imported: number, existingValue?: number): number =>
+    imported !== 0 ? imported : updating ? existingValue || 0 : 0;
+  const importDate = (
+    row: Record<string, unknown>,
+    warnings: string[],
+    label: string,
+    existingValue?: string,
+  ): string => {
+    const raw = resolveCell(row, 'date');
+    const parsed = parseSpreadsheetDate(raw);
+    if (parsed) return parsed;
+    if (String(raw ?? '').trim()) {
+      warnings.push(`${label} "${String(raw).trim()}" could not be parsed — ${updating && existingValue ? 'kept existing date' : 'used today'}.`);
+    }
+    return updating && existingValue ? existingValue : today;
+  };
+  const importEndDate = (
+    row: Record<string, unknown>,
+    warnings: string[],
+    existingValue?: string,
+  ): string => {
+    const raw = resolveCell(row, 'endDueDate');
+    const parsed = parseSpreadsheetDate(raw);
+    if (parsed) return parsed;
+    if (String(raw ?? '').trim()) {
+      warnings.push(`End / Due Date "${String(raw).trim()}" could not be parsed — ${updating && existingValue ? 'kept existing date' : 'left blank'}.`);
+    }
+    return updating ? existingValue || '' : '';
+  };
+  // Rows repeated inside the same file are duplicates too, not only rows
+  // that already exist in the app.
+  const seenProjects = new Map<string, CommercialProject>();
+  const seenPos = new Map<string, PurchaseOrder>();
+  const seenPayments = new Map<string, PaymentRecord>();
+  const seenCosts = new Map<string, OtherProjectCost>();
+  const seenPetty = new Map<string, PettyCashEntry>();
+
   // PASS 1: PROJECTS
   for (const item of buckets.filter((b) => b.type === 'project')) {
     const { row, rowNumber } = item;
     const errors: string[] = [];
     const warnings: string[] = [];
-    const refCode = String(resolveCell(row, 'refCode') ?? '').trim();
-    const projCodeRaw = String(resolveCell(row, 'projectCode') ?? '').trim();
+    const refCode = cellStr(row, 'refCode');
+    const projCodeRaw = cellStr(row, 'projectCode');
     const projectCode = projCodeRaw || refCode || generateSequentialCode(projCodes, 'PRJ');
     if (projCodeRaw || refCode || !existing.projects.some((p) => p.projectCode === projectCode)) {
       projCodes.push(projectCode);
     }
-    const projectName = String(resolveCell(row, 'projectName') ?? '').trim();
+    const clientName = cellStr(row, 'clientName');
+    const projectNameRaw = cellStr(row, 'projectName');
+
+    // Duplicate = same code, or same name with a compatible client. Two
+    // projects sharing a name but with different clients are distinct.
+    const dup =
+      existing.projects.find(
+        (p) => projectCode && normKey(p.projectCode) === normKey(projectCode)
+      ) ||
+      existing.projects.find(
+        (p) =>
+          projectNameRaw &&
+          normKey(p.projectName) === normKey(projectNameRaw) &&
+          (!clientName || !p.clientName || normKey(p.clientName) === normKey(clientName))
+      ) ||
+      seenProjects.get(normKey(projectCode)) ||
+      (projectNameRaw ? seenProjects.get(`name:${normKey(projectNameRaw)}`) : undefined);
+    const projectName = keepStr(projectNameRaw, dup?.projectName);
     if (!projectName) errors.push('Project Name is required.');
 
-    const dup = existing.projects.find(
-      (p) =>
-        (projectCode && p.projectCode.trim().toLowerCase() === projectCode.toLowerCase()) ||
-        (projectName && p.projectName.trim().toLowerCase() === projectName.toLowerCase())
-    );
-    const rawStatus = String(resolveCell(row, 'status') ?? '').trim();
-    const status =
-      PROJECT_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) || 'Active';
-    if (rawStatus && status.toLowerCase() !== rawStatus.toLowerCase()) {
-      warnings.push(`Status "${rawStatus}" defaulted to Active.`);
-    }
+    const rawStatus = cellStr(row, 'status');
+    const statusMatch = matchEnum(rawStatus, PROJECT_STATUSES, PROJECT_STATUS_SYNONYMS);
+    if (!statusMatch.recognized) warnings.push(`Status "${rawStatus}" defaulted to Active.`);
+    const status = statusMatch.value || (updating && dup ? dup.status : 'Active');
 
     const record: CommercialProject = {
-      id: dup && strategy === 'update' ? dup.id : generateUid('prj'),
+      ...(updating && dup ? dup : ({} as CommercialProject)),
+      id: dup && updating ? dup.id : generateUid('prj'),
       projectCode,
       projectName,
-      clientName: String(resolveCell(row, 'clientName') ?? '').trim(),
-      location: String(resolveCell(row, 'location') ?? '').trim(),
-      projectManager: String(resolveCell(row, 'projectManager') ?? '').trim(),
-      awardedValue: Math.max(0, safeNum(resolveCell(row, 'amount'))),
-      approvedVariationValue: safeNum(resolveCell(row, 'approvedVariation')),
-      targetBudget: Math.max(0, safeNum(resolveCell(row, 'targetBudget'))),
-      startDate: parseSpreadsheetDate(resolveCell(row, 'date')) || today,
-      expectedCompletionDate: parseSpreadsheetDate(resolveCell(row, 'endDueDate')) || '',
+      clientName: keepStr(clientName, dup?.clientName),
+      location: keepStr(cellStr(row, 'location'), dup?.location),
+      projectManager: keepStr(cellStr(row, 'projectManager'), dup?.projectManager),
+      awardedValue: Math.max(0, keepNum(safeNum(resolveCell(row, 'amount')), dup?.awardedValue)),
+      approvedVariationValue: keepNum(
+        safeNum(resolveCell(row, 'approvedVariation')),
+        dup?.approvedVariationValue
+      ),
+      targetBudget: Math.max(0, keepNum(safeNum(resolveCell(row, 'targetBudget')), dup?.targetBudget)),
+      startDate: importDate(row, warnings, 'Start Date', dup?.startDate),
+      expectedCompletionDate: importEndDate(row, warnings, dup?.expectedCompletionDate),
       status,
-      remarks: String(resolveCell(row, 'remarks') ?? '').trim(),
-      customFields: dup && strategy === 'update' ? dup.customFields || {} : {},
-      createdAt: dup && strategy === 'update' ? dup.createdAt : ts,
+      remarks: keepStr(cellStr(row, 'remarks'), dup?.remarks),
+      customFields: updating && dup ? dup.customFields || {} : {},
+      createdAt: updating && dup ? dup.createdAt : ts,
       updatedAt: ts,
     };
 
     if (errors.length === 0) {
-      if (dup && strategy === 'update') {
+      seenProjects.set(normKey(projectCode), record);
+      if (projectName) seenProjects.set(`name:${normKey(projectName)}`, record);
+      if (dup && updating) {
         const idx = virtualProjects.findIndex((p) => p.id === dup.id);
         if (idx >= 0) virtualProjects[idx] = record;
+        else virtualProjects.push(record);
       } else if (!(dup && strategy === 'skip')) {
         virtualProjects.push(record);
       }
@@ -509,73 +665,91 @@ export function buildCommercialMasterImportPlan(
     const { row, rowNumber } = item;
     const errors: string[] = [];
     const warnings: string[] = [];
-    const poNumber =
-      String(resolveCell(row, 'refCode') ?? '').trim() ||
-      String(resolveCell(row, 'poLink') ?? '').trim();
-    const projCode = String(resolveCell(row, 'projectCode') ?? '').trim();
-    const projName = String(resolveCell(row, 'projectName') ?? '').trim();
+    const poNumber = cellStr(row, 'refCode') || cellStr(row, 'poLink');
+    const projCode = cellStr(row, 'projectCode');
+    const projName = cellStr(row, 'projectName');
     const matchedProj = findProjectMatch(projCode, projName, virtualProjects);
-    const vendorName = String(resolveCell(row, 'vendorName') ?? '').trim();
+    const vendorNameRaw = cellStr(row, 'vendorName');
+
+    // Same PO number under a different project/entity is a different PO,
+    // not a duplicate to skip or overwrite.
+    const sameNumber = existing.purchaseOrders.filter(
+      (po) => poNumber && normKey(po.poNumber) === normKey(poNumber)
+    );
+    const dup =
+      sameNumber.find((po) => matchedProj && po.projectId === matchedProj.id) ||
+      (matchedProj ? seenPos.get(`${normKey(poNumber)}|${matchedProj.id}`) : undefined) ||
+      (!projCode && !projName && sameNumber.length === 1 ? sameNumber[0] : undefined);
+    if (!dup && sameNumber.length > 0 && matchedProj) {
+      warnings.push(
+        `PO number "${poNumber}" also exists under another project — imported as a separate PO.`
+      );
+    }
+    const projectId = matchedProj?.id || (updating && dup ? dup.projectId : '');
+    const vendorName = keepStr(vendorNameRaw, dup?.vendorName);
 
     if (!poNumber) errors.push('PO Number (Ref Code) is required.');
-    if (!matchedProj) {
+    if (!projectId) {
       errors.push(`Project "${projCode || projName || '(blank)'}" not found in app or CSV.`);
     }
     if (!vendorName) errors.push('Vendor / Payee is required.');
 
-    const rawStatus = String(resolveCell(row, 'status') ?? '').trim();
-    const status =
-      PO_STATUSES.find((s) => s.toLowerCase() === rawStatus.toLowerCase()) || 'Open';
-    if (rawStatus && status.toLowerCase() !== rawStatus.toLowerCase()) {
-      warnings.push(`PO Status "${rawStatus}" defaulted to Open.`);
-    }
+    const rawStatus = cellStr(row, 'status');
+    const statusMatch = matchEnum(rawStatus, PO_STATUSES, PO_STATUS_SYNONYMS);
+    if (!statusMatch.recognized) warnings.push(`PO Status "${rawStatus}" defaulted to Open.`);
+    const status = statusMatch.value || (updating && dup ? dup.status : 'Open');
 
-    const beforeGst = Math.max(0, safeNum(resolveCell(row, 'amount')));
+    const beforeGstRaw = Math.max(0, safeNum(resolveCell(row, 'amount')));
+    const beforeGst = keepNum(beforeGstRaw, dup?.valueBeforeGst);
     if (beforeGst <= 0) {
       if (status === 'Cancelled') {
-        warnings.push('Cancelled PO imported with ₹0 amount (blank in source).');
+        warnings.push('Cancelled PO imported with \u20B90 amount (blank in source).');
       } else {
         errors.push('Amount Before GST must be greater than zero.');
       }
     }
 
-    const rawGstRate = String(resolveCell(row, 'gstRate') ?? '').trim();
-    const rawGstAmt = String(resolveCell(row, 'gstAmount') ?? '').trim();
+    const rawGstRate = cellStr(row, 'gstRate');
+    const rawGstAmt = cellStr(row, 'gstAmount');
     let effectiveGstRate = 0;
-    if (rawGstRate !== '') {
-      effectiveGstRate = Math.max(0, safeNum(rawGstRate));
-    } else if (rawGstAmt !== '' && beforeGst > 0) {
-      effectiveGstRate = round2((Math.max(0, safeNum(rawGstAmt)) / beforeGst) * 100);
+    if (rawGstRate === '' && rawGstAmt === '' && updating && dup) {
+      effectiveGstRate = dup.gstRate;
+    } else if (rawGstRate !== '' && normalizeGstRate(safeNum(rawGstRate)) > 0) {
+      effectiveGstRate = normalizeGstRate(safeNum(rawGstRate));
+    } else if (rawGstAmt !== '' && safeNum(rawGstAmt) > 0 && beforeGst > 0) {
+      // Rate cell blank or formula-0 but GST amount filled: derive the rate
+      // instead of importing GST 0% and flagging it missing.
+      effectiveGstRate = round2((safeNum(rawGstAmt) / beforeGst) * 100);
     }
 
     const vals = calculatePoValues({
       valueBeforeGst: beforeGst,
       gstRate: effectiveGstRate,
-      adjustmentAmount: 0,
+      adjustmentAmount: updating && dup ? dup.adjustmentAmount : 0,
     });
-    const dup = existing.purchaseOrders.find(
-      (p) => poNumber && p.poNumber.trim().toLowerCase() === poNumber.toLowerCase()
-    );
 
     const record: PurchaseOrder = {
-      id: dup && strategy === 'update' ? dup.id : generateUid('po'),
+      ...(updating && dup ? dup : ({} as PurchaseOrder)),
+      id: dup && updating ? dup.id : generateUid('po'),
       poNumber,
-      poDate: parseSpreadsheetDate(resolveCell(row, 'date')) || today,
-      projectId: matchedProj?.id || '',
+      poDate: importDate(row, warnings, 'PO Date', dup?.poDate),
+      projectId,
       vendorName,
-      description: String(resolveCell(row, 'description') ?? '').trim(),
+      description: keepStr(cellStr(row, 'description'), dup?.description),
       ...vals,
-      requiredPaymentDate: parseSpreadsheetDate(resolveCell(row, 'endDueDate')) || '',
+      requiredPaymentDate: importEndDate(row, warnings, dup?.requiredPaymentDate),
       status,
-      remarks: String(resolveCell(row, 'remarks') ?? '').trim(),
-      createdAt: dup && strategy === 'update' ? dup.createdAt : ts,
+      remarks: keepStr(cellStr(row, 'remarks'), dup?.remarks),
+      createdAt: updating && dup ? dup.createdAt : ts,
       updatedAt: ts,
     };
 
     if (errors.length === 0) {
-      if (dup && strategy === 'update') {
-        const idx = virtualPos.findIndex((p) => p.id === dup.id);
+      seenPos.set(`${normKey(poNumber)}|${projectId}`, record);
+      if (dup && updating) {
+        const idx = virtualPos.findIndex((po) => po.id === dup.id);
         if (idx >= 0) virtualPos[idx] = record;
+        else virtualPos.push(record);
       } else if (!(dup && strategy === 'skip')) {
         virtualPos.push(record);
       }
@@ -598,59 +772,87 @@ export function buildCommercialMasterImportPlan(
     const { row, rowNumber } = item;
     const errors: string[] = [];
     const warnings: string[] = [];
-    const refRaw = String(resolveCell(row, 'refCode') ?? '').trim();
+    const refRaw = cellStr(row, 'refCode');
     const paymentRef = refRaw || generateSequentialCode(payCodes, 'PAY');
     payCodes.push(paymentRef);
 
-    const projCode = String(resolveCell(row, 'projectCode') ?? '').trim();
-    const projName = String(resolveCell(row, 'projectName') ?? '').trim();
+    const dup =
+      existing.payments.find((pay) => normKey(pay.paymentRef) === normKey(paymentRef)) ||
+      seenPayments.get(normKey(paymentRef));
+    const projCode = cellStr(row, 'projectCode');
+    const projName = cellStr(row, 'projectName');
     const matchedProj = findProjectMatch(projCode, projName, virtualProjects);
-    const vendorName = String(resolveCell(row, 'vendorName') ?? '').trim();
-    const amount = safeNum(resolveCell(row, 'amount'));
+    const projectId = matchedProj?.id || (updating && dup ? dup.projectId : '');
+    const vendorName = keepStr(cellStr(row, 'vendorName'), dup?.vendorName);
+    const amount = keepNum(safeNum(resolveCell(row, 'amount')), dup?.amount);
 
-    if (!matchedProj) {
+    if (!projectId) {
       errors.push(`Project "${projCode || projName || '(blank)'}" not found in app or CSV.`);
     }
     if (!vendorName) errors.push('Vendor / Payee is required.');
     if (Math.abs(amount) <= 0) errors.push('Amount must be non-zero.');
 
-    const poLinkRef = String(resolveCell(row, 'poLink') ?? '').trim();
-    const matchedPo = poLinkRef ? findPoMatch(poLinkRef, virtualPos) : undefined;
+    const poLinkRef = cellStr(row, 'poLink');
+    const matchedPo = poLinkRef ? findPoMatch(poLinkRef, virtualPos, projectId) : undefined;
     if (poLinkRef && !matchedPo) {
-      warnings.push(`PO "${poLinkRef}" not found — payment will be unallocated.`);
+      warnings.push(
+        updating && dup && (dup.allocations || []).length > 0
+          ? `PO "${poLinkRef}" not found — kept existing PO allocation.`
+          : `PO "${poLinkRef}" not found — payment will be unallocated.`
+      );
+    }
+    const allocations = matchedPo
+      ? [{ poId: matchedPo.id, amount: round2(Math.abs(amount)) }]
+      : updating && dup
+        ? dup.allocations || []
+        : [];
+
+    const rawCat = cellStr(row, 'category');
+    const catMatch = matchEnum(rawCat, PAYMENT_CATEGORIES, PAYMENT_CATEGORY_SYNONYMS);
+    if (!catMatch.recognized) {
+      warnings.push(`Category "${rawCat}" not recognized — defaulted to Material.`);
+    }
+    const category = catMatch.value || (updating && dup ? dup.category : 'Material');
+    const rawMethod = cellStr(row, 'method');
+    const methodMatch = matchMethod(rawMethod);
+    if (!methodMatch.recognized) {
+      warnings.push(`Payment Method "${rawMethod}" not recognized — defaulted to Bank Transfer.`);
+    }
+    const method = methodMatch.value || (updating && dup ? dup.method : 'Bank Transfer');
+    const rawStatus = cellStr(row, 'status').toLowerCase();
+    const status: PaymentRecord['status'] =
+      rawStatus === 'draft'
+        ? 'Draft'
+        : rawStatus === 'reversed' || rawStatus === 'reverse'
+          ? 'Reversed'
+          : rawStatus === 'posted' || rawStatus === 'paid' || rawStatus === 'completed'
+            ? 'Posted'
+            : updating && dup
+              ? dup.status
+              : 'Posted';
+    if (rawStatus && !['draft', 'reversed', 'reverse', 'posted', 'paid', 'completed'].includes(rawStatus)) {
+      warnings.push(`Payment Status "${rawStatus}" defaulted to ${status}.`);
     }
 
-    const rawCat = String(resolveCell(row, 'category') ?? '').trim();
-    const category =
-      PAYMENT_CATEGORIES.find((c) => c.toLowerCase() === rawCat.toLowerCase()) || 'Material';
-    const rawMethod = String(resolveCell(row, 'method') ?? '').trim();
-    const method =
-      PAYMENT_METHODS.find((m) => m.toLowerCase() === rawMethod.toLowerCase()) || 'Bank Transfer';
-    const rawStatus = String(resolveCell(row, 'status') ?? '').trim().toLowerCase();
-    const status: PaymentRecord['status'] =
-      rawStatus === 'draft' ? 'Draft' : rawStatus === 'reversed' ? 'Reversed' : 'Posted';
-
-    const dup = existing.payments.find(
-      (p) => p.paymentRef.trim().toLowerCase() === paymentRef.toLowerCase()
-    );
-
     const record: PaymentRecord = {
-      id: dup && strategy === 'update' ? dup.id : generateUid('pay'),
+      ...(updating && dup ? dup : ({} as PaymentRecord)),
+      id: dup && updating ? dup.id : generateUid('pay'),
       paymentRef,
-      paymentDate: parseSpreadsheetDate(resolveCell(row, 'date')) || today,
-      projectId: matchedProj?.id || '',
+      paymentDate: importDate(row, warnings, 'Payment Date', dup?.paymentDate),
+      projectId,
       vendorName,
-      description: String(resolveCell(row, 'description') ?? '').trim(),
+      description: keepStr(cellStr(row, 'description'), dup?.description),
       category,
       amount: round2(amount),
       method,
-      transactionRef: String(resolveCell(row, 'transactionRef') ?? '').trim(),
+      transactionRef: keepStr(cellStr(row, 'transactionRef'), dup?.transactionRef),
       status,
-      allocations: matchedPo ? [{ poId: matchedPo.id, amount: round2(Math.abs(amount)) }] : [],
-      remarks: String(resolveCell(row, 'remarks') ?? '').trim(),
-      createdAt: dup && strategy === 'update' ? dup.createdAt : ts,
+      allocations,
+      remarks: keepStr(cellStr(row, 'remarks'), dup?.remarks),
+      createdAt: updating && dup ? dup.createdAt : ts,
       updatedAt: ts,
     };
+    if (errors.length === 0) seenPayments.set(normKey(paymentRef), record);
 
     payments.push({
       rowNumber,
@@ -669,69 +871,93 @@ export function buildCommercialMasterImportPlan(
     const { row, rowNumber } = item;
     const errors: string[] = [];
     const warnings: string[] = [];
-    const refRaw = String(resolveCell(row, 'refCode') ?? '').trim();
+    const refRaw = cellStr(row, 'refCode');
     const costRef = refRaw || generateSequentialCode(costCodes, 'CST');
     costCodes.push(costRef);
+    const dup =
+      existing.otherCosts.find((c) => normKey(c.costRef) === normKey(costRef)) ||
+      seenCosts.get(normKey(costRef));
 
-    const projCode = String(resolveCell(row, 'projectCode') ?? '').trim();
-    const projName = String(resolveCell(row, 'projectName') ?? '').trim();
+    const projCode = cellStr(row, 'projectCode');
+    const projName = cellStr(row, 'projectName');
     const matchedProj = findProjectMatch(projCode, projName, virtualProjects);
-    const description = String(resolveCell(row, 'description') ?? '').trim();
+    const projectId = matchedProj?.id || (updating && dup ? dup.projectId : '');
+    const description = keepStr(cellStr(row, 'description'), dup?.description);
 
-    if (!matchedProj) {
+    if (!projectId) {
       errors.push(`Project "${projCode || projName || '(blank)'}" not found in app or CSV.`);
     }
     if (!description) errors.push('Description is required.');
 
-    const before = Math.max(0, safeNum(resolveCell(row, 'amount')));
-    const rawGstAmt = String(resolveCell(row, 'gstAmount') ?? '').trim();
-    const rawGstRate = String(resolveCell(row, 'gstRate') ?? '').trim();
+    const beforeRaw = Math.max(0, safeNum(resolveCell(row, 'amount')));
+    const before = keepNum(beforeRaw, dup?.amountBeforeGst);
+    const rawGstAmt = cellStr(row, 'gstAmount');
+    const rawGstRate = cellStr(row, 'gstRate');
     let gstAmount = 0;
-    if (rawGstAmt !== '') {
-      gstAmount = Math.max(0, safeNum(rawGstAmt));
-    } else if (rawGstRate !== '') {
-      gstAmount = round2((before * Math.max(0, safeNum(rawGstRate))) / 100);
+    if (rawGstAmt !== '' && safeNum(rawGstAmt) > 0) {
+      gstAmount = safeNum(rawGstAmt);
+    } else if (rawGstRate !== '' && normalizeGstRate(safeNum(rawGstRate)) > 0) {
+      // GST amount cell blank or formula-0 but rate filled.
+      gstAmount = round2((before * normalizeGstRate(safeNum(rawGstRate))) / 100);
+    } else if (rawGstAmt === '' && rawGstRate === '' && updating && dup) {
+      // Keep the existing GST proportion if the base amount changed.
+      gstAmount =
+        dup.amountBeforeGst > 0 && before !== dup.amountBeforeGst
+          ? round2((before * dup.gstAmount) / dup.amountBeforeGst)
+          : dup.gstAmount;
     }
 
-    const poLinkRef = String(resolveCell(row, 'poLink') ?? '').trim();
-    const matchedPo = poLinkRef ? findPoMatch(poLinkRef, virtualPos) : undefined;
+    const poLinkRef = cellStr(row, 'poLink');
+    const matchedPo = poLinkRef ? findPoMatch(poLinkRef, virtualPos, projectId) : undefined;
     if (poLinkRef && !matchedPo) {
-      warnings.push(`Linked PO "${poLinkRef}" not found — cost imported unlinked.`);
+      warnings.push(
+        updating && dup?.linkedPoId
+          ? `Linked PO "${poLinkRef}" not found — kept existing PO link.`
+          : `Linked PO "${poLinkRef}" not found — cost imported unlinked.`
+      );
     }
 
-    const rawCat = String(resolveCell(row, 'category') ?? '').trim();
-    const category =
-      OTHER_COST_CATEGORIES.find((c) => c.toLowerCase() === rawCat.toLowerCase()) || 'Site Expenses';
-    const rawEntry = String(resolveCell(row, 'entryType') ?? '').trim();
-    const entryType =
-      OTHER_COST_ENTRY_TYPES.find((t) => t.toLowerCase() === rawEntry.toLowerCase()) || 'Project Cost';
-    const rawInc = String(resolveCell(row, 'includeInMargin') ?? 'yes').trim().toLowerCase();
-    const includeInMargin = !['no', 'false', '0', 'n'].includes(rawInc);
-
-    const dup = existing.otherCosts.find(
-      (c) => c.costRef.trim().toLowerCase() === costRef.toLowerCase()
-    );
-    const paidBy = String(resolveCell(row, 'paidByOrHolder') ?? '').trim();
+    const rawCat = cellStr(row, 'category');
+    const catMatch = matchEnum(rawCat, OTHER_COST_CATEGORIES, OTHER_COST_CATEGORY_SYNONYMS);
+    if (!catMatch.recognized) {
+      warnings.push(`Category "${rawCat}" not recognized — defaulted to Site Expenses.`);
+    }
+    const category = catMatch.value || (updating && dup ? dup.category : 'Site Expenses');
+    const rawEntry = cellStr(row, 'entryType');
+    const entryMatch = matchEnum(rawEntry, OTHER_COST_ENTRY_TYPES, {});
+    if (!entryMatch.recognized) {
+      warnings.push(`Entry Type "${rawEntry}" defaulted to Project Cost.`);
+    }
+    const entryType = entryMatch.value || (updating && dup ? dup.entryType : 'Project Cost');
+    const rawInc = cellStr(row, 'includeInMargin').toLowerCase();
+    const includeInMargin = rawInc
+      ? !['no', 'false', '0', 'n'].includes(rawInc)
+      : updating && dup
+        ? dup.includeInMargin
+        : true;
+    const paidBy = keepStr(cellStr(row, 'paidByOrHolder'), dup?.paidBy);
 
     const record: OtherProjectCost = {
-      id: dup && strategy === 'update' ? dup.id : generateUid('cst'),
+      ...(updating && dup ? dup : ({} as OtherProjectCost)),
+      id: dup && updating ? dup.id : generateUid('cst'),
       costRef,
-      costDate: parseSpreadsheetDate(resolveCell(row, 'date')) || today,
-      projectId: matchedProj?.id || '',
+      costDate: importDate(row, warnings, 'Cost Date', dup?.costDate),
+      projectId,
       category,
       description,
-      vendorName: String(resolveCell(row, 'vendorName') ?? '').trim(),
+      vendorName: keepStr(cellStr(row, 'vendorName'), dup?.vendorName),
       paidBy: paidBy || undefined,
       amountBeforeGst: round2(before),
       gstAmount: round2(gstAmount),
       totalAmount: round2(before + gstAmount),
       includeInMargin,
       entryType,
-      linkedPoId: matchedPo?.id,
-      remarks: String(resolveCell(row, 'remarks') ?? '').trim(),
-      createdAt: dup && strategy === 'update' ? dup.createdAt : ts,
+      linkedPoId: matchedPo?.id || (updating ? dup?.linkedPoId : undefined),
+      remarks: keepStr(cellStr(row, 'remarks'), dup?.remarks),
+      createdAt: updating && dup ? dup.createdAt : ts,
       updatedAt: ts,
     };
+    if (errors.length === 0) seenCosts.set(normKey(costRef), record);
 
     otherCosts.push({
       rowNumber,
@@ -750,55 +976,64 @@ export function buildCommercialMasterImportPlan(
     const { row, rowNumber } = item;
     const errors: string[] = [];
     const warnings: string[] = [];
-    const refRaw = String(resolveCell(row, 'refCode') ?? '').trim();
+    const refRaw = cellStr(row, 'refCode');
     const entryRef = refRaw || generateSequentialCode(pcCodes, 'PC');
     pcCodes.push(entryRef);
+    const dup =
+      existing.pettyCashEntries.find((c) => normKey(c.entryRef) === normKey(entryRef)) ||
+      seenPetty.get(normKey(entryRef));
 
-    const holderName = String(resolveCell(row, 'paidByOrHolder') ?? '').trim();
+    const holderName = keepStr(cellStr(row, 'paidByOrHolder'), dup?.holderName);
     if (!holderName) errors.push('Paid By / Holder name is required for Petty Cash.');
 
-    const rawAmt = safeNum(resolveCell(row, 'amount'));
+    const rawAmt = keepNum(safeNum(resolveCell(row, 'amount')), dup?.amount);
     if (Math.abs(rawAmt) <= 0) errors.push('Amount must be non-zero.');
 
-    const rawEntryType = String(resolveCell(row, 'entryType') ?? '').trim();
-    const entryType =
-      PETTY_CASH_ENTRY_TYPES.find((t) => t.toLowerCase() === rawEntryType.toLowerCase()) || 'Received';
-    if (rawEntryType && entryType.toLowerCase() !== rawEntryType.toLowerCase()) {
+    const rawEntryType = cellStr(row, 'entryType');
+    const entryMatch = matchEnum(rawEntryType, PETTY_CASH_ENTRY_TYPES, {
+      receive: 'Received', given: 'Received', return: 'Returned', refund: 'Returned',
+      adjust: 'Adjustment',
+    });
+    if (!entryMatch.recognized) {
       warnings.push(`Entry Type "${rawEntryType}" defaulted to Received.`);
     }
+    const entryType = entryMatch.value || (updating && dup ? dup.entryType : 'Received');
 
-    const projCode = String(resolveCell(row, 'projectCode') ?? '').trim();
-    const projName = String(resolveCell(row, 'projectName') ?? '').trim();
+    const projCode = cellStr(row, 'projectCode');
+    const projName = cellStr(row, 'projectName');
     const matchedProj =
       projCode || projName ? findProjectMatch(projCode, projName, virtualProjects) : undefined;
     if ((projCode || projName) && !matchedProj) {
       warnings.push(`Project "${projCode || projName}" not found — saved without project link.`);
     }
 
-    const rawMethod = String(resolveCell(row, 'method') ?? '').trim();
-    const method =
-      PAYMENT_METHODS.find((m) => m.toLowerCase() === rawMethod.toLowerCase()) || 'Cash';
-    const dup = existing.pettyCashEntries.find(
-      (c) => c.entryRef.trim().toLowerCase() === entryRef.toLowerCase()
-    );
+    const rawMethod = cellStr(row, 'method');
+    const methodMatch = matchMethod(rawMethod);
+    if (!methodMatch.recognized) {
+      warnings.push(`Payment Method "${rawMethod}" not recognized — defaulted to Cash.`);
+    }
+    const method = methodMatch.value || (updating && dup ? dup.method : 'Cash');
     const description =
-      String(resolveCell(row, 'description') ?? '').trim() || `Petty cash ${entryType.toLowerCase()}`;
+      keepStr(cellStr(row, 'description'), dup?.description) ||
+      `Petty cash ${entryType.toLowerCase()}`;
 
     const record: PettyCashEntry = {
-      id: dup && strategy === 'update' ? dup.id : generateUid('pc'),
+      ...(updating && dup ? dup : ({} as PettyCashEntry)),
+      id: dup && updating ? dup.id : generateUid('pc'),
       entryRef,
-      entryDate: parseSpreadsheetDate(resolveCell(row, 'date')) || today,
+      entryDate: importDate(row, warnings, 'Entry Date', dup?.entryDate),
       holderName,
       entryType,
       amount: entryType === 'Adjustment' ? round2(rawAmt) : round2(Math.abs(rawAmt)),
-      projectId: matchedProj?.id || undefined,
+      projectId: matchedProj?.id || (updating ? dup?.projectId : undefined),
       method,
-      referenceRef: String(resolveCell(row, 'transactionRef') ?? '').trim(),
+      referenceRef: keepStr(cellStr(row, 'transactionRef'), dup?.referenceRef),
       description,
-      remarks: String(resolveCell(row, 'remarks') ?? '').trim(),
-      createdAt: dup && strategy === 'update' ? dup.createdAt : ts,
+      remarks: keepStr(cellStr(row, 'remarks'), dup?.remarks),
+      createdAt: updating && dup ? dup.createdAt : ts,
       updatedAt: ts,
     };
+    if (errors.length === 0) seenPetty.set(normKey(entryRef), record);
 
     pettyCash.push({
       rowNumber,

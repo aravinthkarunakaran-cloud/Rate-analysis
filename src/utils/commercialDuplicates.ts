@@ -204,8 +204,9 @@ export function scanCommercialDuplicates(data: {
       reason: 'Same Project Name & Client',
       key: (p) => {
         const name = norm(p.projectName);
-        if (!name) return '';
-        return `${name}|${norm(p.clientName)}`;
+        const client = norm(p.clientName);
+        if (!name || !client) return '';
+        return `${name}|${client}`;
       },
     },
   ]).map((g) => {
@@ -248,8 +249,8 @@ export function scanCommercialDuplicates(data: {
   // 2. Purchase Orders
   const poGroups: CommercialDuplicateGroup[] = unionFindGroups(purchaseOrders, [
     {
-      reason: 'Same PO Number',
-      key: (p) => norm(p.poNumber),
+      reason: 'Same PO Number & Project',
+      key: (p) => (norm(p.poNumber) ? `${norm(p.poNumber)}|${p.projectId}` : ''),
     },
     {
       reason: 'Same Date, Project, Vendor, Amount & Description',
@@ -308,11 +309,12 @@ export function scanCommercialDuplicates(data: {
       key: (p) => norm(p.paymentRef),
     },
     {
-      reason: 'Same UTR / Transaction Ref & Amount',
+      reason: 'Same UTR, Amount, Vendor, Date, Project & PO Allocation',
       key: (p) => {
         const tx = norm(p.transactionRef);
         if (!tx) return '';
-        return `${tx}|${cents(p.amount)}`;
+        const allocs = (p.allocations || []).map((a) => a.poId).sort().join(',');
+        return `${tx}|${cents(p.amount)}|${norm(p.vendorName)}|${p.paymentDate}|${p.projectId}|${allocs}`;
       },
     },
   ]).map((g) => {
@@ -367,7 +369,7 @@ export function scanCommercialDuplicates(data: {
       key: (c) => {
         const desc = norm(c.description);
         if (!c.costDate || !desc) return '';
-        return `${c.costDate}|${c.projectId}|${norm(c.paidBy)}|${cents(c.totalAmount)}|${desc}`;
+        return `${c.costDate}|${c.projectId}|${norm(c.paidBy)}|${norm(c.vendorName)}|${c.category}|${cents(c.totalAmount)}|${desc}`;
       },
     },
   ]).map((g) => {

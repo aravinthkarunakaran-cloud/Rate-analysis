@@ -25,7 +25,12 @@ export interface Completeness {
   isIncomplete: boolean;
 }
 
-const blank = (v: string | undefined | null): boolean => !v || !v.trim();
+// Placeholder text from sheets ("NA", "-", "TBD") is not filled data.
+const blank = (v: string | undefined | null): boolean =>
+  !v || !v.trim() || /^(?:[-–—]+|na|n\/a|tbd|null|none|nil)$/i.test(v.trim());
+
+const statusIs = (status: string | undefined, ...names: string[]): boolean =>
+  names.includes(String(status || '').trim().toLowerCase());
 
 const build = (missing: MissingField[]): Completeness => ({
   missing,
@@ -43,14 +48,14 @@ export const projectCompleteness = (p: CommercialProject): Completeness => {
   if (blank(p.location)) missing.push({ key: 'location', label: 'Location', severity: 'amber' });
   if (blank(p.projectManager)) missing.push({ key: 'projectManager', label: 'Project manager', severity: 'amber' });
   if (blank(p.startDate)) missing.push({ key: 'startDate', label: 'Start date', severity: 'amber' });
-  if (blank(p.expectedCompletionDate) && p.status !== 'Completed' && p.status !== 'Closed') {
+  if (blank(p.expectedCompletionDate) && !statusIs(p.status, 'completed', 'closed')) {
     missing.push({ key: 'expectedCompletionDate', label: 'Expected completion date', severity: 'amber' });
   }
   return build(missing);
 };
 
 export const poCompleteness = (po: PurchaseOrder, projectIds: Set<string>): Completeness => {
-  if (po.status === 'Cancelled') return build([]);
+  if (statusIs(po.status, 'cancelled', 'canceled')) return build([]);
   const missing: MissingField[] = [];
   if (blank(po.poNumber)) missing.push({ key: 'poNumber', label: 'PO number', severity: 'red' });
   if (blank(po.poDate)) missing.push({ key: 'poDate', label: 'PO date', severity: 'red' });
@@ -59,7 +64,7 @@ export const poCompleteness = (po: PurchaseOrder, projectIds: Set<string>): Comp
     missing.push({ key: 'projectId', label: 'Project', severity: 'red' });
   }
   if (!(po.valueBeforeGst > 0)) missing.push({ key: 'valueBeforeGst', label: 'Value before GST', severity: 'red' });
-  if (!po.gstRate) missing.push({ key: 'gstRate', label: 'GST 0% — check', severity: 'amber' });
+  if (!po.gstRate && !(po.gstAmount > 0)) missing.push({ key: 'gstRate', label: 'GST 0% — check', severity: 'amber' });
   if (blank(po.requiredPaymentDate)) {
     missing.push({ key: 'requiredPaymentDate', label: 'Due date', severity: 'amber' });
   }
@@ -67,10 +72,14 @@ export const poCompleteness = (po: PurchaseOrder, projectIds: Set<string>): Comp
   return build(missing);
 };
 
-const NON_PO_CATEGORIES = new Set(['Labour', 'Transport', 'Site Expense']);
+const NON_PO_CATEGORIES = new Set(['labour', 'labor', 'transport', 'site expense']);
+
+// Legacy/imported rows may carry casing or plural variants ("Site Expenses").
+const normalizeCategory = (c: string | undefined): string =>
+  String(c || '').trim().toLowerCase().replace(/site expenses$/, 'site expense');
 
 export const paymentCompleteness = (p: PaymentRecord, projectIds: Set<string>): Completeness => {
-  if (p.status === 'Reversed') return build([]);
+  if (statusIs(p.status, 'reversed')) return build([]);
   const missing: MissingField[] = [];
   if (blank(p.vendorName)) missing.push({ key: 'vendorName', label: 'Vendor / payee', severity: 'red' });
   if (blank(p.paymentDate)) missing.push({ key: 'paymentDate', label: 'Payment date', severity: 'red' });
@@ -78,11 +87,11 @@ export const paymentCompleteness = (p: PaymentRecord, projectIds: Set<string>): 
     missing.push({ key: 'projectId', label: 'Project', severity: 'red' });
   }
   if (!p.amount) missing.push({ key: 'amount', label: 'Amount', severity: 'red' });
-  if (p.status === 'Posted' && (!p.allocations || p.allocations.length === 0)) {
+  if (statusIs(p.status, 'posted') && (!p.allocations || p.allocations.length === 0)) {
     missing.push({
       key: 'allocations',
       label: 'Unallocated — link PO',
-      severity: NON_PO_CATEGORIES.has(p.category) ? 'amber' : 'red',
+      severity: NON_PO_CATEGORIES.has(normalizeCategory(p.category)) ? 'amber' : 'red',
     });
   }
   if (blank(p.transactionRef)) {
@@ -92,7 +101,7 @@ export const paymentCompleteness = (p: PaymentRecord, projectIds: Set<string>): 
     const utrMissed = /UTR_MISSED/i.test(p.remarks || '');
     missing.push({
       key: 'transactionRef',
-      label: p.method === 'Cash' && !utrMissed
+      label: /cash/i.test(p.method || '') && !utrMissed
         ? 'Cash receipt no. missing'
         : 'UTR missed — enter UTR',
       severity: 'amber',

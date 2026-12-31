@@ -22,10 +22,7 @@ import {
   type MasterDuplicateStrategy,
   type MasterRecordType,
 } from '../../services/commercialMasterImportService';
-import {
-  getRecommendedDuplicateDeleteIds,
-  scanCommercialDuplicates,
-} from '../../utils/commercialDuplicates';
+import { scanCommercialDuplicates } from '../../utils/commercialDuplicates';
 
 export const ATTACHED_MASTER_CSV_URL =
   '/assets/aistudio/FitOutRate_Master_Project_Data_CSV_04838cc6.csv';
@@ -206,32 +203,41 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
     const rawCosts = extractRecordsToSave(plan.otherCosts, effectiveStrategy);
     const rawPcs = extractRecordsToSave(plan.pettyCash, effectiveStrategy);
 
-    const dupScan = scanCommercialDuplicates({
-      projects: rawProjects,
-      purchaseOrders: rawPos,
-      payments: rawPays,
-      otherCosts: rawCosts,
-      pettyCashEntries: rawPcs,
-    });
-    const exactGroups = [
-      ...dupScan.projects,
-      ...dupScan.purchaseOrders,
-      ...dupScan.payments,
-      ...dupScan.otherCosts,
-      ...dupScan.pettyCash,
-    ];
-    const skipIds = getRecommendedDuplicateDeleteIds(exactGroups);
+    // Auto-remove only rows that repeat the same ref code inside the file.
+    // Fuzzy matches (same UTR+amount split payments, same PO number under
+    // another project, recurring identical costs) are legitimate records —
+    // they stay, and the duplicates review handles them manually.
+    const skipIds = new Set<string>();
     const inFileDupLabels: string[] = [];
-    for (const g of exactGroups) {
-      for (const item of g.items) {
-        if (item.id !== g.keepId) {
-          inFileDupLabels.push(`${item.code} (${g.reason})`);
+    const dedupeByRef = <T extends { id: string }>(
+      arr: T[],
+      keyOf: (x: T) => string,
+      labelOf: (x: T) => string
+    ) => {
+      const seen = new Map<string, T>();
+      for (const x of arr) {
+        const key = keyOf(x).trim().toLowerCase();
+        if (!key) continue;
+        const kept = seen.get(key);
+        if (!kept) {
+          seen.set(key, x);
+        } else if (kept.id !== x.id) {
+          skipIds.add(x.id);
+          inFileDupLabels.push(`${labelOf(x)} (same ref code repeated in file)`);
         }
       }
-    }
+    };
+    dedupeByRef(rawProjects, (x) => x.projectCode, (x) => x.projectCode);
+    dedupeByRef(rawPos, (x) => `${x.poNumber}|${x.projectId}`, (x) => x.poNumber);
+    dedupeByRef(rawPays, (x) => x.paymentRef, (x) => x.paymentRef);
+    dedupeByRef(rawCosts, (x) => x.costRef, (x) => x.costRef);
+    dedupeByRef(rawPcs, (x) => x.entryRef, (x) => x.entryRef);
 
+    // "Import as new" means keep copies — in-file dedupe must not defeat it.
     const filterIfDedupe = <T extends { id: string }>(arr: T[]): T[] =>
-      dedupeInFile && skipIds.size > 0 ? arr.filter((x) => !skipIds.has(x.id)) : arr;
+      dedupeInFile && importMode !== 'import_new' && skipIds.size > 0
+        ? arr.filter((x) => !skipIds.has(x.id))
+        : arr;
 
     const projects = filterIfDedupe(rawProjects);
     const pos = filterIfDedupe(rawPos);
@@ -271,7 +277,7 @@ export const CommercialMasterImportModal: React.FC<CommercialMasterImportModalPr
       pettyCashSum: pcs.reduce((acc, c) => acc + (c.amount || 0), 0),
       warningCount,
     };
-  }, [plan, effectiveStrategy, dedupeInFile]);
+  }, [plan, effectiveStrategy, dedupeInFile, importMode]);
 
   const currentAppTotals = useMemo(
     () => ({

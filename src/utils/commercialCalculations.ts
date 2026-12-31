@@ -116,9 +116,17 @@ export function round2(n: number): number {
 
 export function safeNum(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
-  const cleaned = String(val ?? '').replace(/[₹,\s]/g, '');
+  let s = String(val ?? '').trim();
+  // Accounting negatives: "(1,00,000)" means -100000, not 0.
+  const negative = /^\(.*\)$/.test(s);
+  if (negative) s = s.slice(1, -1);
+  const cleaned = s
+    .replace(/^(?:₹|rs\.?|inr)\s*/i, '')
+    .replace(/[₹,\s]/g, '')
+    .replace(/\/-$/, '');
   const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  if (!Number.isFinite(n)) return 0;
+  return negative ? -Math.abs(n) : n;
 }
 
 export function generateSequentialCode(existing: string[], prefix: string, pad = 4): string {

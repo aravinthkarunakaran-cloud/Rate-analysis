@@ -96,15 +96,25 @@ function normHeader(h: string): string {
  */
 export function parseSpreadsheetDate(value: unknown): string | null {
   if (value === null || value === undefined) return '';
+  // Local components, not toISOString: UTC conversion shifts IST dates back a day.
+  const ymd = (y: number, mo: number, da: number): string | null => {
+    const d = new Date(Date.UTC(y, mo - 1, da));
+    if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da) {
+      return null; // e.g. 31/02/2026 is invalid, not "2026-02-31"
+    }
+    return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+  };
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return value.toISOString().slice(0, 10);
+    return ymd(value.getFullYear(), value.getMonth() + 1, value.getDate());
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
     // Excel serial date (Windows 1900 epoch; valid reasonable range ~1950 to 2100)
     if (value >= 18000 && value <= 75000) {
       const utcMs = Math.round((value - 25569) * 86400 * 1000);
       const d = new Date(utcMs);
-      if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      if (!Number.isNaN(d.getTime())) {
+        return ymd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+      }
     }
     return null;
   }
@@ -117,43 +127,25 @@ export function parseSpreadsheetDate(value: unknown): string | null {
     return parseSpreadsheetDate(parseFloat(s));
   }
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s);
-  if (m) {
-    const y = parseInt(m[1], 10);
-    const mo = parseInt(m[2], 10);
-    const da = parseInt(m[3], 10);
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
-      return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
-    }
-    return null;
-  }
+  // YYYY-MM-DD or YYYY/MM/DD (optional trailing time)
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (m) return ymd(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10));
 
-  // DD/MM/YYYY or DD-MM-YYYY (common in India)
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(s);
+  // DD/MM/YYYY or DD-MM-YYYY (common in India), optional trailing time
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:[T\s].*)?$/.exec(s);
   if (m) {
     const da = parseInt(m[1], 10);
     const mo = parseInt(m[2], 10);
     let y = parseInt(m[3], 10);
     if (y < 100) y += 2000;
-    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
-      return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
-    }
-    // Fallback swap if MM/DD/YYYY
-    if (da >= 1 && da <= 12 && mo >= 1 && mo <= 31) {
-      return `${y}-${String(da).padStart(2, '0')}-${String(mo).padStart(2, '0')}`;
-    }
-    return null;
+    return ymd(y, mo, da) ?? ymd(y, da, mo); // fallback swap if MM/DD/YYYY
   }
 
   // DD-MMM-YYYY / MMM DD, YYYY via Date.parse
   const parsed = Date.parse(s);
   if (!Number.isNaN(parsed)) {
     const d = new Date(parsed);
-    const y = d.getFullYear();
-    const mo = d.getMonth() + 1;
-    const da = d.getDate();
-    return `${y}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+    return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate());
   }
 
   return null;
