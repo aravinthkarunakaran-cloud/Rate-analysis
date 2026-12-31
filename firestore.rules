@@ -86,8 +86,24 @@ service cloud.firestore {
         ('memberIds' in data && request.auth.uid in data.memberIds)
         || data.ownerId == request.auth.uid
         || ('viewerIds' in data && request.auth.uid in data.viewerIds)
-        || (isVerified() && 'invitedEmails' in data && userEmailLower() != '' && userEmailLower() in data.invitedEmails)
-        || (isVerified() && 'viewerEmails' in data && userEmailLower() != '' && userEmailLower() in data.viewerEmails)
+        || (
+          isVerified()
+          && request.auth.token.email is string
+          && 'invitedEmails' in data
+          && (
+            request.auth.token.email in data.invitedEmails
+            || (userEmailLower() != '' && userEmailLower() in data.invitedEmails)
+          )
+        )
+        || (
+          isVerified()
+          && request.auth.token.email is string
+          && 'viewerEmails' in data
+          && (
+            request.auth.token.email in data.viewerEmails
+            || (userEmailLower() != '' && userEmailLower() in data.viewerEmails)
+          )
+        )
       );
     }
 
@@ -312,9 +328,12 @@ service cloud.firestore {
 
     function isInvitedSelfJoin() {
       return isVerified()
+        && request.auth.token.email is string
         && 'invitedEmails' in existing()
-        && userEmailLower() != ''
-        && userEmailLower() in existing().invitedEmails
+        && (
+          request.auth.token.email in existing().invitedEmails
+          || (userEmailLower() != '' && userEmailLower() in existing().invitedEmails)
+        )
         && !('memberIds' in existing() && request.auth.uid in existing().memberIds)
         && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'viewerIds', 'memberEmails', 'updatedAt'])
         && incoming().memberIds is list
@@ -323,7 +342,13 @@ service cloud.firestore {
         && incoming().memberIds.size() == existing().memberIds.size() + 1
         && incoming().memberIds.hasAll(existing().memberIds)
         && (
-          !('viewerEmails' in existing() && userEmailLower() in existing().viewerEmails)
+          !(
+            'viewerEmails' in existing()
+            && (
+              request.auth.token.email in existing().viewerEmails
+              || (userEmailLower() != '' && userEmailLower() in existing().viewerEmails)
+            )
+          )
           || (
             'viewerIds' in incoming()
             && incoming().viewerIds is list
@@ -334,7 +359,13 @@ service cloud.firestore {
           )
         )
         && (
-          ('viewerEmails' in existing() && userEmailLower() in existing().viewerEmails)
+          (
+            'viewerEmails' in existing()
+            && (
+              request.auth.token.email in existing().viewerEmails
+              || (userEmailLower() != '' && userEmailLower() in existing().viewerEmails)
+            )
+          )
           || !('viewerIds' in incoming())
           || ('viewerIds' in existing() && incoming().viewerIds == existing().viewerIds)
           || (!('viewerIds' in existing()) && incoming().viewerIds.size() == 0)

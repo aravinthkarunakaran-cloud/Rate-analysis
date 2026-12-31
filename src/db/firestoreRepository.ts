@@ -1110,16 +1110,43 @@ export const firestoreRepository = {
 
     let lookupFailed = false;
     let sharedLookupFailed = false;
+    let inviteDenied = false;
     let sharedAccessNote = '';
-    const emailVariants = Array.from(new Set([emailLower, (email || '').trim()].filter(Boolean)));
-    for (const variant of emailVariants) {
+    const lookupFailures: string[] = [];
+    const isTransientErr = (err: unknown): boolean => {
+      const code = String((err as { code?: string })?.code || '').toLowerCase();
+      return (
+        code.includes('unavailable') ||
+        code.includes('deadline-exceeded') ||
+        code.includes('resource-exhausted') ||
+        code.includes('internal') ||
+        code.includes('aborted') ||
+        code.includes('cancelled') ||
+        code.includes('network')
+      );
+    };
+    const isInvitedInData = (data: Record<string, unknown>): boolean => {
+      if (!emailLower) return false;
+      const invited = Array.isArray(data.invitedEmails)
+        ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
+        : [];
+      return invited.includes(emailLower);
+    };
+
+    // Always query lowercase email only — inviteTeammate writes lowercase and
+    // firestore.rules enforces lowercase email matching. Running mixed-case
+    // variants caused permission-denied which falsely aborted lookup.
+    if (emailLower) {
       try {
         const invSnap = await getDocs(
-          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', variant), limit(20))
+          query(collection(db, 'workspaces'), where('invitedEmails', 'array-contains', emailLower), limit(20))
         );
         invSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, true));
       } catch (err) {
-        lookupFailed = true;
+        const code = String((err as { code?: string })?.code || 'error');
+        lookupFailures.push(`invite:${code}`);
+        if (code.includes('permission-denied')) inviteDenied = true;
+        else if (isTransientErr(err)) lookupFailed = true;
         console.warn('Invite lookup failed:', err);
       }
     }
@@ -1129,22 +1156,37 @@ export const firestoreRepository = {
       );
       memSnap.docs.forEach((d) => addDoc(d.id, d.data() as Record<string, unknown>, false));
     } catch (err) {
-      lookupFailed = true;
+      const code = String((err as { code?: string })?.code || 'error');
+      lookupFailures.push(`member:${code}`);
+      if (isTransientErr(err)) lookupFailed = true;
       console.warn('Member workspace lookup failed:', err);
     }
-    // Owner / viewer routes: a shared workspace where the user is owner or
-    // viewer (not in memberIds) must still be a candidate, else resolution
-    // silently settles on the personal workspace with wrong counts.
+    // Secondary owner / viewer routes: a transient failure retries when no
+    // workspace was found, but permission-denied on an optional route must
+    // never block an invited teammate from joining.
     const extraQueries: Array<[string, ReturnType<typeof query>]> = [
       ['owner', query(collection(db, 'workspaces'), where('ownerId', '==', uid), limit(20))],
       ['viewer', query(collection(db, 'workspaces'), where('viewerIds', 'array-contains', uid), limit(20))],
     ];
-    emailVariants.forEach((v) => extraQueries.push(['viewerEmail', query(collection(db, 'workspaces'), where('viewerEmails', 'array-contains', v), limit(20))]));
+    if (emailLower) {
+      extraQueries.push([
+        'viewerEmail',
+        query(collection(db, 'workspaces'), where('viewerEmails', 'array-contains', emailLower), limit(20)),
+      ]);
+    }
     for (const [label, q] of extraQueries) {
       try {
         const snap = await getDocs(q);
-        snap.docs.forEach((d) => { const data = d.data() as Record<string, unknown>; if (qualifies(data)) addDoc(d.id, data, false); });
-      } catch (err) { lookupFailed = true; console.warn(`${label} workspace lookup failed:`, err); }
+        snap.docs.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          if (qualifies(data)) addDoc(d.id, data, isInvitedInData(data));
+        });
+      } catch (err) {
+        const code = String((err as { code?: string })?.code || 'error');
+        lookupFailures.push(`${label}:${code}`);
+        if (isTransientErr(err)) lookupFailed = true;
+        console.warn(`${label} workspace lookup failed:`, err);
+      }
     }
     // The shared workspace must never be missed just because a query page
     // filled up; fetch it directly and include it only if the user qualifies.
@@ -1155,30 +1197,45 @@ export const firestoreRepository = {
           const data = sharedSnap.data() as Record<string, unknown>;
           if (!qualifies(data)) sharedAccessNote = 'Shared Team Workspace found but this account is not a member/invitee — owner must invite ' + emailLower;
           if (qualifies(data)) {
-            const invitedEmails = Array.isArray(data.invitedEmails)
-              ? data.invitedEmails.map((e) => String(e).trim().toLowerCase())
-              : [];
-            addDoc(SHARED_TEAM_WORKSPACE_ID, data, emailLower !== '' && invitedEmails.includes(emailLower));
+            addDoc(SHARED_TEAM_WORKSPACE_ID, data, isInvitedInData(data));
           }
         }
       } catch (err) {
-        // Permission-denied = not a member/invitee, safe to ignore. Anything
-        // else (offline/unavailable) may hide the shared workspace: retry
-        // resolution rather than flipping to a personal workspace.
-        const code = (err as { code?: string })?.code || '';
-        if (code.includes('permission-denied')) sharedAccessNote = 'Shared Team Workspace exists but access denied for ' + emailLower + ' — owner must invite this email / deploy firestore.rules'; else sharedLookupFailed = true;
+        // Permission-denied / not-found = not a member/invitee, safe to ignore.
+        // Transient errors (offline/unavailable) trigger retry rather than
+        // flipping to a personal workspace.
+        const code = String((err as { code?: string })?.code || '');
+        if (code.includes('permission-denied')) {
+          sharedAccessNote = 'Shared Team Workspace exists but access denied for ' + emailLower + ' — owner must invite this email / deploy firestore.rules';
+        } else if (isTransientErr(err)) {
+          sharedLookupFailed = true;
+          lookupFailures.push(`shared:${code || 'error'}`);
+        }
       }
     }
 
-    // Direct-fetch persisted/manual workspace (queries can miss it)
+    // Direct-fetch persisted/manual workspace (bypasses list-query static checks
+    // and preserves invited flag so joining by Workspace ID auto-joins memberIds).
     for (const directId of [persistedId, manualId]) {
       if (directId && !docsById.has(directId)) {
         try {
           const snap = await getDoc(doc(db, 'workspaces', directId));
-          if (snap.exists()) { const data = snap.data() as Record<string, unknown>; if (qualifies(data)) addDoc(directId, data, false); }
-        } catch { /* ignore */ }
+          if (snap.exists()) {
+            const data = snap.data() as Record<string, unknown>;
+            if (qualifies(data)) addDoc(directId, data, isInvitedInData(data));
+          }
+        } catch (err) {
+          const code = String((err as { code?: string })?.code || '');
+          if (isTransientErr(err)) {
+            lookupFailed = true;
+            lookupFailures.push(`direct:${code || 'error'}`);
+          } else if (manualId && directId === manualId && code.includes('permission-denied')) {
+            sharedAccessNote = `Workspace "${directId}" denied access for ${emailLower || uid}. Ask the owner to verify your exact Google email is invited.`;
+          }
+        }
       }
     }
+
     if (
       shouldRetryWorkspaceResolve({
         candidateIds: Array.from(docsById.keys()),
@@ -1187,7 +1244,20 @@ export const firestoreRepository = {
         sharedLookupFailed,
       })
     ) {
-      throw new Error('Workspace lookup incomplete — retrying to avoid switching datasets.');
+      const detail = lookupFailures.length ? ` (${lookupFailures.join(', ')})` : '';
+      const err = new Error(
+        `Workspace lookup incomplete${detail} — retrying to avoid switching datasets.`
+      ) as Error & { retryable?: boolean };
+      err.retryable = true;
+      throw err;
+    }
+
+    if (docsById.size === 0 && inviteDenied) {
+      const err = new Error(
+        `Invite lookup denied for ${emailLower || uid} (${lookupFailures.join(', ')}). Ask the workspace owner for their Workspace ID and paste it in Settings → Join Shared Workspace.`
+      ) as Error & { retryable?: boolean };
+      err.retryable = false;
+      throw err;
     }
 
     if (docsById.size > 0) {
@@ -1212,6 +1282,7 @@ export const firestoreRepository = {
         const invitedEmails: string[] = Array.isArray(d.invitedEmails)
           ? (d.invitedEmails as string[])
           : [];
+        const invitedEmailsLower = invitedEmails.map((e) => String(e).trim().toLowerCase());
         const viewerIds: string[] = Array.isArray(d.viewerIds) ? [...(d.viewerIds as string[])] : [];
         const viewerEmails: string[] = Array.isArray(d.viewerEmails)
           ? (d.viewerEmails as string[]).map((e) => String(e).trim().toLowerCase())
@@ -1222,7 +1293,11 @@ export const firestoreRepository = {
             : {};
 
         // Auto-join the chosen workspace if the user was invited by email.
-        if (target.invited && emailLower && !currentMembers.includes(uid)) {
+        const shouldJoin =
+          (target.invited || (emailLower !== '' && invitedEmailsLower.includes(emailLower))) &&
+          emailLower !== '' &&
+          !currentMembers.includes(uid);
+        if (shouldJoin) {
           const joinPatch: Record<string, unknown> = {
             memberIds: arrayUnion(uid),
             memberEmails: { ...memberEmails, [uid]: emailLower },
@@ -1232,9 +1307,18 @@ export const firestoreRepository = {
             joinPatch.viewerIds = arrayUnion(uid);
             if (!viewerIds.includes(uid)) viewerIds.push(uid);
           }
-          await updateDoc(doc(db, 'workspaces', target.id), joinPatch);
-          currentMembers.push(uid);
-          memberEmails[uid] = emailLower;
+          try {
+            await updateDoc(doc(db, 'workspaces', target.id), joinPatch);
+            currentMembers.push(uid);
+            memberEmails[uid] = emailLower;
+          } catch (joinErr) {
+            const code = String((joinErr as { code?: string })?.code || 'error');
+            const err = new Error(
+              `Found shared workspace (${target.id}), but auto-join failed (${code}). Ensure your Google email is verified and matches the invite (${emailLower}).`
+            ) as Error & { retryable?: boolean };
+            err.retryable = isTransientErr(joinErr);
+            throw err;
+          }
         }
         if (d.createdAt instanceof Timestamp) {
           docMetaCache.set(`workspaces/${target.id}`, {

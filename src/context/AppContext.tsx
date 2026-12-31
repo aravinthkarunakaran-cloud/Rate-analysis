@@ -802,7 +802,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             resolved = await firestoreRepository.resolveActiveWorkspace(cloudUid, cloudEmail);
             break;
           } catch (err) {
-            if (cancelled || attempt >= 3) throw err;
+            const retryable = (err as { retryable?: boolean })?.retryable !== false;
+            if (cancelled || !retryable || attempt >= 3) throw err;
             await new Promise((r) => window.setTimeout(r, 800 * (attempt + 1)));
             if (cancelled) return;
           }
@@ -1264,10 +1265,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [pushToast]);
 
   const switchWorkspace = useCallback((workspaceId: string) => {
-    if (!cloudUser || workspaceId === wsMetaRef.current?.workspaceId) return;
+    const clean = workspaceId.trim();
+    if (!cloudUser || !clean || clean === wsMetaRef.current?.workspaceId) return;
     try {
-      window.localStorage.setItem(manualWorkspaceStorageKey(cloudUser.uid), workspaceId);
-      window.localStorage.setItem(activeWorkspaceStorageKey(cloudUser.uid), workspaceId);
+      window.localStorage.setItem(manualWorkspaceStorageKey(cloudUser.uid), clean);
+      window.localStorage.setItem(activeWorkspaceStorageKey(cloudUser.uid), clean);
     } catch { /* ignore */ }
     subGenRef.current += 1;
     setWorkspaceSwitchNonce((n) => n + 1);

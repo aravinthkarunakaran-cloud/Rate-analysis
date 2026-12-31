@@ -71,6 +71,8 @@ export const SettingsView: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'editor' | 'viewer'>('editor');
   const [isInviting, setIsInviting] = useState(false);
+  const [joinWorkspaceId, setJoinWorkspaceId] = useState('');
+  const [joinWorkspaceError, setJoinWorkspaceError] = useState('');
   const [storageEst, setStorageEst] = useState<{ usageBytes: number; quotaBytes: number } | null>(
     null
   );
@@ -397,6 +399,52 @@ export const SettingsView: React.FC = () => {
             Connecting to your live cloud workspace…
           </div>
         ) : null}
+
+        {cloudUser && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = joinWorkspaceId.trim();
+              if (!clean || !/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
+                setJoinWorkspaceError('Enter a valid Workspace ID (letters, numbers, hyphens, underscores).');
+                return;
+              }
+              setJoinWorkspaceError('');
+              switchWorkspace(clean);
+              setJoinWorkspaceId('');
+            }}
+            className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 space-y-2"
+          >
+            <div className="text-[11px] font-semibold text-slate-800">
+              Join a Shared Workspace by ID
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={joinWorkspaceId}
+                onChange={(e) => {
+                  setJoinWorkspaceId(e.target.value);
+                  if (joinWorkspaceError) setJoinWorkspaceError('');
+                }}
+                placeholder="Paste owner's Active Workspace ID…"
+                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus:border-teal-700 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!joinWorkspaceId.trim()}
+                className="inline-flex items-center justify-center rounded-md border border-teal-700 bg-white px-3.5 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                Connect Workspace
+              </button>
+            </div>
+            {joinWorkspaceError && (
+              <p className="text-[11px] text-red-700">{joinWorkspaceError}</p>
+            )}
+            <p className="text-[11px] text-slate-500">
+              If your invited email does not load the owner&apos;s data automatically, ask the owner to copy their <strong>Active Workspace ID</strong> above and paste it here.
+            </p>
+          </form>
+        )}
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           {cloudUser ? (
