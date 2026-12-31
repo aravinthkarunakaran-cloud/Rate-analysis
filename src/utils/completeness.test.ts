@@ -17,7 +17,8 @@ const completeProject = {
   remarks: '', customFields: {}, createdAt: '', updatedAt: '',
 };
 assert.equal(projectCompleteness(completeProject).isIncomplete, false);
-assert.equal(projectCompleteness({ ...completeProject, clientName: '', awardedValue: 0 }).redCount, 1);
+assert.equal(projectCompleteness({ ...completeProject, clientName: '', location: '' }).isIncomplete, false);
+assert.equal(projectCompleteness({ ...completeProject, clientName: '', location: '', awardedValue: 0 }).redCount, 1);
 
 const po = {
   id: 'po1', poNumber: 'PO-1', poDate: '2026-01-01', projectId: 'p1', vendorName: 'V',
@@ -75,10 +76,10 @@ assert.equal(fieldInputType('requiredPaymentDate'), 'date');
 assert.equal(fieldInputType('targetBudget'), 'number');
 assert.equal(fieldInputType('clientName'), 'text');
 const initials = initialMissingValues(
-  { clientName: '', targetBudget: 0, location: 'BLR' },
-  projectCompleteness({ ...completeProject, clientName: '', targetBudget: 0 }).missing,
+  { projectManager: '', targetBudget: 0, location: '' },
+  projectCompleteness({ ...completeProject, projectManager: '', targetBudget: 0, location: '' }).missing,
 );
-assert.equal(initials.clientName, '');
+assert.equal(initials.projectManager, '');
 assert.equal(initials.targetBudget, '');
 
 console.log('completeness tests passed');

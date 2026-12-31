@@ -16,12 +16,15 @@ import { CommercialImportModal } from '../ui/CommercialImportModal';
 import { ProjectDetailView } from '../ui/ProjectDetailView';
 import { compareSortValues, SortableTh, type SortState, toggleSort } from '../ui/SortableTh';
 import { exportProjectsToExcel } from '../../services/commercialExportService';
-import { hasMissing, missingCellClass, projectCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
+import { missingCellClass, projectCompleteness, readIncompleteOnlyFlag, initialMissingValues } from '../../utils/completeness';
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
 import { RegisterCountLabel } from '../ui/RegisterCountLabel';
 
 type ProjectSortKey = string;
+
+const defaultTargetBudget = (awarded: number): number =>
+  Math.round(Math.max(0, safeNum(awarded)) * 0.7 * 100) / 100;
 
 export const ProjectRegisterView: React.FC = () => {
   const {
@@ -59,7 +62,20 @@ export const ProjectRegisterView: React.FC = () => {
   const openFix = (record: CommercialProject, focusKey?: string) => { setFixRecord(record); setFixFocusKey(focusKey); };
   const saveFix = async (values: Record<string, string>) => {
     if (!fixRecord) return [];
-    const merged = { ...fixRecord, ...values, awardedValue: values.awardedValue !== undefined ? Number(values.awardedValue) : fixRecord.awardedValue, targetBudget: values.targetBudget !== undefined ? Number(values.targetBudget) : fixRecord.targetBudget, updatedAt: new Date().toISOString() };
+    const nextAwarded = values.awardedValue !== undefined ? Number(values.awardedValue) : fixRecord.awardedValue;
+    const nextTarget =
+      values.targetBudget !== undefined
+        ? Number(values.targetBudget)
+        : fixRecord.targetBudget > 0
+          ? fixRecord.targetBudget
+          : defaultTargetBudget(nextAwarded);
+    const merged = {
+      ...fixRecord,
+      ...values,
+      awardedValue: nextAwarded,
+      targetBudget: nextTarget,
+      updatedAt: new Date().toISOString(),
+    };
     await saveCommercialProject(merged);
     setFixRecord(merged);
     return projectCompleteness(merged).missing;
@@ -80,6 +96,7 @@ export const ProjectRegisterView: React.FC = () => {
   const [awardedValue, setAwardedValue] = useState(0);
   const [approvedVariationValue, setApprovedVariationValue] = useState(0);
   const [targetBudget, setTargetBudget] = useState(0);
+  const [targetBudgetTouched, setTargetBudgetTouched] = useState(false);
   const [startDate, setStartDate] = useState(todayIsoDate());
   const [expectedCompletionDate, setExpectedCompletionDate] = useState('');
   const [status, setStatus] = useState<CommercialProjectStatus>('Active');
@@ -208,6 +225,7 @@ export const ProjectRegisterView: React.FC = () => {
     setAwardedValue(0);
     setApprovedVariationValue(0);
     setTargetBudget(0);
+    setTargetBudgetTouched(false);
     setStartDate(todayIsoDate());
     setExpectedCompletionDate('');
     setStatus('Active');
@@ -227,7 +245,13 @@ export const ProjectRegisterView: React.FC = () => {
     setProjectManager(p.projectManager);
     setAwardedValue(p.awardedValue);
     setApprovedVariationValue(p.approvedVariationValue);
-    setTargetBudget(p.targetBudget);
+    if (p.targetBudget > 0) {
+      setTargetBudget(p.targetBudget);
+      setTargetBudgetTouched(true);
+    } else {
+      setTargetBudget(defaultTargetBudget(p.awardedValue));
+      setTargetBudgetTouched(false);
+    }
     setStartDate(p.startDate);
     setExpectedCompletionDate(p.expectedCompletionDate);
     setStatus(p.status);
@@ -244,6 +268,10 @@ export const ProjectRegisterView: React.FC = () => {
       return;
     }
     const ts = nowIso();
+    const cleanAwarded = Math.max(0, safeNum(awardedValue));
+    const resolvedTargetBudget = targetBudgetTouched
+      ? Math.max(0, safeNum(targetBudget))
+      : defaultTargetBudget(cleanAwarded);
     const record: CommercialProject = {
       id: editing?.id || generateUid('prj'),
       projectCode: projectCode.trim() || generateSequentialCode(commercialProjects.map((p) => p.projectCode), 'PRJ'),
@@ -251,9 +279,9 @@ export const ProjectRegisterView: React.FC = () => {
       clientName: clientName.trim(),
       location: location.trim(),
       projectManager: projectManager.trim(),
-      awardedValue: Math.max(0, safeNum(awardedValue)),
+      awardedValue: cleanAwarded,
       approvedVariationValue: safeNum(approvedVariationValue),
-      targetBudget: Math.max(0, safeNum(targetBudget)),
+      targetBudget: resolvedTargetBudget,
       startDate,
       expectedCompletionDate,
       status,
@@ -420,9 +448,13 @@ export const ProjectRegisterView: React.FC = () => {
                   <td className="px-3 py-2.5 font-semibold text-teal-700">{s.project.projectCode}<CompletenessBadge result={completenessById.get(s.project.id)} onClick={() => openFix(s.project)} /></td>
                   <td className="px-3 py-2.5 font-medium text-slate-900">
                     {s.project.projectName}
-                    <div className={`text-[10px] ${hasMissing(completenessById.get(s.project.id), 'location') ? 'cursor-pointer font-medium text-amber-700 underline decoration-dotted' : 'text-slate-400'}`} onClick={(e) => { e.stopPropagation(); if (hasMissing(completenessById.get(s.project.id), 'location')) openFix(s.project, 'location'); }} title="Click to fill missing location">{s.project.location || '— missing location'}</div>
+                    {s.project.location && (
+                      <div className="text-[10px] text-slate-400">{s.project.location}</div>
+                    )}
                   </td>
-                  <td className={`px-3 py-2.5 text-slate-700 ${missingCellClass(completenessById.get(s.project.id), 'clientName')}`} onClick={(e) => { e.stopPropagation(); if (completenessById.get(s.project.id)?.missing.some((x) => x.key === 'clientName')) openFix(s.project, 'clientName'); }} title="Click to fill missing detail">{s.project.clientName || '— missing'}</td>
+                  <td className={`px-3 py-2.5 ${s.project.clientName ? 'text-slate-700' : 'text-slate-400'}`}>
+                    {s.project.clientName || '—'}
+                  </td>
                   <td className="px-3 py-2.5">
                     <span className={`inline-block whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold ${getStatusBadgeClass(s.project.status)}`}>
                       {s.project.status}
@@ -525,11 +557,11 @@ export const ProjectRegisterView: React.FC = () => {
               <input value={projectName} onChange={(e) => setProjectName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-700">Client Name</label>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Client Name (Optional)</label>
               <input value={clientName} onChange={(e) => setClientName(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-700">Location</label>
+              <label className="mb-1 block text-[11px] font-medium text-slate-700">Location (Optional)</label>
               <input value={location} onChange={(e) => setLocation(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
             </div>
             <div>
@@ -538,7 +570,20 @@ export const ProjectRegisterView: React.FC = () => {
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Awarded Value ({settings.currencySymbol})</label>
-              <input type="number" min={0} step="0.01" value={awardedValue} onChange={(e) => setAwardedValue(safeNum(e.target.value))} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums" />
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={awardedValue}
+                onChange={(e) => {
+                  const next = safeNum(e.target.value);
+                  setAwardedValue(next);
+                  if (!targetBudgetTouched) {
+                    setTargetBudget(defaultTargetBudget(next));
+                  }
+                }}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Approved Variation Value</label>
@@ -551,8 +596,37 @@ export const ProjectRegisterView: React.FC = () => {
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-700">Target Budget</label>
-              <input type="number" min={0} step="0.01" value={targetBudget} onChange={(e) => setTargetBudget(safeNum(e.target.value))} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums" />
+              <div className="mb-1 flex items-center justify-between gap-1">
+                <label className="block text-[11px] font-medium text-slate-700">Target Budget</label>
+                {targetBudgetTouched && awardedValue > 0 && Math.abs(targetBudget - defaultTargetBudget(awardedValue)) > 0.01 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetBudget(defaultTargetBudget(awardedValue));
+                      setTargetBudgetTouched(false);
+                    }}
+                    className="text-[10px] font-medium text-teal-700 hover:underline"
+                  >
+                    Reset to 70%
+                  </button>
+                )}
+              </div>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={targetBudget}
+                onChange={(e) => {
+                  setTargetBudget(safeNum(e.target.value));
+                  setTargetBudgetTouched(true);
+                }}
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums"
+              />
+              <p className="mt-0.5 text-[10px] text-slate-500">
+                {awardedValue > 0
+                  ? `Default: 30% below awarded (${formatCurrency(defaultTargetBudget(awardedValue), settings)})`
+                  : 'Defaults to 30% below awarded value'}
+              </p>
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-700">Start Date</label>

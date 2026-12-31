@@ -44,8 +44,6 @@ export const projectCompleteness = (p: CommercialProject): Completeness => {
   if (blank(p.projectName)) missing.push({ key: 'projectName', label: 'Project name', severity: 'red' });
   if (!(p.awardedValue > 0)) missing.push({ key: 'awardedValue', label: 'Awarded value', severity: 'red' });
   if (!(p.targetBudget > 0)) missing.push({ key: 'targetBudget', label: 'Target budget', severity: 'red' });
-  if (blank(p.clientName)) missing.push({ key: 'clientName', label: 'Client', severity: 'amber' });
-  if (blank(p.location)) missing.push({ key: 'location', label: 'Location', severity: 'amber' });
   if (blank(p.projectManager)) missing.push({ key: 'projectManager', label: 'Project manager', severity: 'amber' });
   if (blank(p.startDate)) missing.push({ key: 'startDate', label: 'Start date', severity: 'amber' });
   if (blank(p.expectedCompletionDate) && !statusIs(p.status, 'completed', 'closed')) {
