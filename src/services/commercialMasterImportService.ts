@@ -671,21 +671,38 @@ export function buildCommercialMasterImportPlan(
     const matchedProj = findProjectMatch(projCode, projName, virtualProjects);
     const vendorNameRaw = cellStr(row, 'vendorName');
 
-    // Same PO number under a different project/entity is a different PO,
-    // not a duplicate to skip or overwrite.
+    // Match order: (1) PO number + project, (2) row repeated in this file,
+    // (3) in Update mode a UNIQUE Ref Code match — entity-prefixed refs
+    // (AITI-605, CREDMILL-…) are unique keys, so a project code/name alias
+    // mismatch must update that PO, never create a duplicate under the
+    // alias project. Only when the same number genuinely exists under
+    // several projects does the project decide; in Skip mode that stays a
+    // separate PO.
     const sameNumber = existing.purchaseOrders.filter(
       (po) => poNumber && normKey(po.poNumber) === normKey(poNumber)
     );
     const dup =
       sameNumber.find((po) => matchedProj && po.projectId === matchedProj.id) ||
       (matchedProj ? seenPos.get(`${normKey(poNumber)}|${matchedProj.id}`) : undefined) ||
-      (!projCode && !projName && sameNumber.length === 1 ? sameNumber[0] : undefined);
+      (updating ? seenPos.get(normKey(poNumber)) : undefined) ||
+      (sameNumber.length === 1 && (updating || (!projCode && !projName))
+        ? sameNumber[0]
+        : undefined);
     if (!dup && sameNumber.length > 0 && matchedProj) {
       warnings.push(
         `PO number "${poNumber}" also exists under another project — imported as a separate PO.`
       );
     }
-    const projectId = matchedProj?.id || (updating && dup ? dup.projectId : '');
+    if (dup && updating && matchedProj && dup.projectId !== matchedProj.id) {
+      const existingProj = virtualProjects.find((p) => p.id === dup.projectId);
+      warnings.push(
+        `PO "${poNumber}" matched by Ref Code; sheet project "${projName || projCode}" differs from app project "${existingProj?.projectName || dup.projectId}" — updated in place, kept existing project.`
+      );
+    }
+    // Update mode never moves a PO to another project record on an alias
+    // mismatch; the existing project link wins.
+    const projectId =
+      updating && dup ? dup.projectId : matchedProj?.id || '';
     const vendorName = keepStr(vendorNameRaw, dup?.vendorName);
 
     if (!poNumber) errors.push('PO Number (Ref Code) is required.');
@@ -746,6 +763,7 @@ export function buildCommercialMasterImportPlan(
 
     if (errors.length === 0) {
       seenPos.set(`${normKey(poNumber)}|${projectId}`, record);
+      if (!seenPos.has(normKey(poNumber))) seenPos.set(normKey(poNumber), record);
       if (dup && updating) {
         const idx = virtualPos.findIndex((po) => po.id === dup.id);
         if (idx >= 0) virtualPos[idx] = record;

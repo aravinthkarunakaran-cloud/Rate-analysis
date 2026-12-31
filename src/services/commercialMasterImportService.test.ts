@@ -150,4 +150,30 @@ assert.equal(parseSpreadsheetDate('31/12/2026 10:30'), '2026-12-31');
 assert.equal(parseSpreadsheetDate('31/02/2026'), null);
 assert.equal(parseSpreadsheetDate('2026-02-31'), null);
 
+// 8. Update mode: unique Ref Code wins over project alias mismatch —
+//    updates the existing PO in place, never creates a duplicate.
+plan = buildCommercialMasterImportPlan(
+  [
+    { 'Record Type': 'PO', 'Ref Code': 'AITI-601', 'Project Code': 'PRJ-2', 'Project Name': 'Beta', 'Vendor / Payee': 'V1', 'Amount Before GST': 100, Category: 'Civil' },
+  ],
+  { ...existing, purchaseOrders: [existing.purchaseOrders[0]] },
+  'update'
+);
+assert.equal(plan.pos[0].isDuplicate, true);
+assert.equal(plan.pos[0].existingId, 'po1');
+assert.equal(plan.pos[0].record.id, 'po1');
+assert.equal(plan.pos[0].record.projectId, 'p1'); // kept existing project
+assert.ok(plan.pos[0].warnings.some((w) => w.includes('matched by Ref Code')));
+
+// 8b. Same number under several projects: project still disambiguates.
+plan = buildCommercialMasterImportPlan(
+  [
+    { 'Record Type': 'PO', 'Ref Code': 'AITI-601', 'Project Code': 'PRJ-2', 'Vendor / Payee': 'V2', 'Amount Before GST': 200 },
+  ],
+  existing,
+  'update'
+);
+assert.equal(plan.pos[0].existingId, 'po2');
+assert.equal(plan.pos[0].record.projectId, 'p2');
+
 console.log('commercialMasterImportService tests passed');
