@@ -26,6 +26,7 @@ import { missingCellClass, paymentCompleteness, readIncompleteOnlyFlag, initialM
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
 import { RegisterCountLabel } from '../ui/RegisterCountLabel';
+import { type PoDrillFilter, readPoDrillFilter, setPoDrillFilter } from '../../utils/poDrillLink';
 
 type PaymentSortKey =
   | 'paymentRef'
@@ -42,8 +43,10 @@ export const PaymentRegisterView: React.FC = () => {
     commercialProjects,
     purchaseOrders,
     payments,
+    otherCosts,
     settings,
     canEdit,
+    setRoute,
     savePayment,
     reversePayment,
     deletePayment,
@@ -56,6 +59,7 @@ export const PaymentRegisterView: React.FC = () => {
   const [projectFilter, setProjectFilter] = useState('All');
   const [vendorFilter, setVendorFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState<PaymentRecordStatus | 'All'>('All');
+  const [poFilter, setPoFilter] = useState<PoDrillFilter | null>(() => readPoDrillFilter('comm_payments'));
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<PaymentRecord | null>(null);
@@ -126,8 +130,14 @@ export const PaymentRegisterView: React.FC = () => {
     [payments]
   );
 
+  const linkedCostCountForPo = useMemo(
+    () => (poFilter ? otherCosts.filter((c) => c.linkedPoId === poFilter.poId).length : 0),
+    [otherCosts, poFilter]
+  );
+
   const hasActiveFilters =
     Boolean(search.trim()) ||
+    Boolean(poFilter) ||
     projectFilter !== 'All' ||
     vendorFilter !== 'All' ||
     statusFilter !== 'All' ||
@@ -138,6 +148,7 @@ export const PaymentRegisterView: React.FC = () => {
     setProjectFilter('All');
     setVendorFilter('All');
     setStatusFilter('All');
+    setPoFilter(null);
     setIncompleteOnly(false);
   };
 
@@ -145,6 +156,9 @@ export const PaymentRegisterView: React.FC = () => {
     const q = search.trim().toLowerCase();
     const vendorKey = vendorFilter === 'All' || vendorFilter === '__missing__' ? '' : vendorFilter.toLowerCase();
     const list = payments.filter((p) => {
+      if (poFilter && !(p.allocations || []).some((a) => a.poId === poFilter.poId)) {
+        return false;
+      }
       if (projectFilter === '__missing__') {
         if (p.projectId && projMap.has(p.projectId)) return false;
       } else if (projectFilter !== 'All' && p.projectId !== projectFilter) {
@@ -162,7 +176,10 @@ export const PaymentRegisterView: React.FC = () => {
           p.paymentRef.toLowerCase().includes(q) ||
           p.vendorName.toLowerCase().includes(q) ||
           p.transactionRef.toLowerCase().includes(q) ||
-          (projMap.get(p.projectId)?.projectName || '').toLowerCase().includes(q);
+          (projMap.get(p.projectId)?.projectName || '').toLowerCase().includes(q) ||
+          (p.allocations || []).some((a) =>
+            (poMap.get(a.poId)?.poNumber || a.poId).toLowerCase().includes(q)
+          );
         if (!hit) return false;
       }
       return true;
@@ -195,7 +212,7 @@ export const PaymentRegisterView: React.FC = () => {
           return 0;
       }
     });
-  }, [payments, projectFilter, vendorFilter, statusFilter, search, projMap, sort, incompleteOnly, completenessById]);
+  }, [payments, poFilter, projectFilter, vendorFilter, statusFilter, search, projMap, poMap, sort, incompleteOnly, completenessById]);
 
   const totalPosted = useMemo(
     () => filtered.filter((p) => p.status === 'Posted').reduce((a, p) => a + p.amount, 0),
@@ -361,11 +378,44 @@ export const PaymentRegisterView: React.FC = () => {
         </div>
       </div>
 
+      {poFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-900">
+          <span>
+            Showing payments allocated to PO <strong>{poFilter.poNumber}</strong>
+            {poMap.get(poFilter.poId)?.vendorName ? ` · ${poMap.get(poFilter.poId)!.vendorName}` : ''}
+            {' '}({filtered.length} matching record{filtered.length === 1 ? '' : 's'}).
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {linkedCostCountForPo > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPoDrillFilter('comm_costs', poFilter);
+                  setRoute('comm_costs');
+                }}
+                className="rounded border border-teal-700 bg-white px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+              >
+                View {linkedCostCountForPo} linked cost{linkedCostCountForPo === 1 ? '' : 's'} in Other Costs →
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPoFilter(null)}
+              className="inline-flex items-center gap-1 rounded border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-medium text-teal-900 hover:bg-teal-100"
+            >
+              <X className="h-3 w-3" /> Show all payments
+            </button>
+          </div>
+        </div>
+      )}
+
       <RegisterCountLabel
         shown={filtered.length}
         total={payments.length}
         activeFilters={[
+          ...(poFilter ? [`PO: ${poFilter.poNumber}`] : []),
           ...(projectFilter !== 'All' ? [`project: ${projMap.get(projectFilter)?.projectName || projectFilter}`] : []),
+          ...(vendorFilter !== 'All' ? [`vendor: ${vendorFilter}`] : []),
           ...(statusFilter !== 'All' ? [`status: ${statusFilter}`] : []),
           ...(incompleteOnly ? ['incomplete only'] : []),
           ...(search.trim() ? [`search: "${search.trim()}"`] : []),

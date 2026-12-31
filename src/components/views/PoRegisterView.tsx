@@ -19,6 +19,7 @@ import { hasMissing, missingCellClass, poCompleteness, readIncompleteOnlyFlag, i
 import { CompletenessBadge, IncompleteOnlyChip } from '../ui/CompletenessBadge';
 import { MissingDataModal } from '../ui/MissingDataModal';
 import { RegisterCountLabel } from '../ui/RegisterCountLabel';
+import { setPoDrillFilter } from '../../utils/poDrillLink';
 
 type PoSortKey =
   | 'poNumber'
@@ -37,13 +38,49 @@ export const PoRegisterView: React.FC = () => {
     commercialProjects,
     purchaseOrders,
     payments,
+    otherCosts,
     paymentRequests,
     settings,
+    setRoute,
     savePurchaseOrder,
     duplicatePurchaseOrder,
     deletePurchaseOrder,
     pushToast,
   } = useApp();
+
+  const paymentCountByPo = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of payments) {
+      const seen = new Set<string>();
+      for (const a of p.allocations || []) {
+        if (a.poId && !seen.has(a.poId)) {
+          seen.add(a.poId);
+          map.set(a.poId, (map.get(a.poId) || 0) + 1);
+        }
+      }
+    }
+    return map;
+  }, [payments]);
+
+  const costCountByPo = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of otherCosts) {
+      if (c.linkedPoId) map.set(c.linkedPoId, (map.get(c.linkedPoId) || 0) + 1);
+    }
+    return map;
+  }, [otherCosts]);
+
+  const openPoPaidDrill = (po: PurchaseOrder) => {
+    const payCount = paymentCountByPo.get(po.id) || 0;
+    const costCount = costCountByPo.get(po.id) || 0;
+    if (payCount > 0) {
+      setPoDrillFilter('comm_payments', { poId: po.id, poNumber: po.poNumber });
+      setRoute('comm_payments');
+    } else if (costCount > 0) {
+      setPoDrillFilter('comm_costs', { poId: po.id, poNumber: po.poNumber });
+      setRoute('comm_costs');
+    }
+  };
 
   const basis = settings.defaultPaymentRequestBasis || 'incl_gst';
   const projMap = useMemo(() => new Map(commercialProjects.map((p) => [p.id, p])), [commercialProjects]);
@@ -384,7 +421,29 @@ export const PoRegisterView: React.FC = () => {
                   <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.valueBeforeGst, settings)}</td>
                   <td className={`px-3 py-2 text-right tabular-nums text-slate-500 ${missingCellClass(completenessById.get(s.po.id), 'gstRate')}`} title={hasMissing(completenessById.get(s.po.id), 'gstRate') ? 'GST 0% — check if exempt or missing' : undefined}>{formatCurrency(s.gstAmount, settings)}</td>
                   <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(s.totalValueInclGst, settings)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{formatCurrency(s.actualPaid, settings)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-emerald-700">
+                    {(() => {
+                      const payCount = paymentCountByPo.get(s.po.id) || 0;
+                      const costCount = costCountByPo.get(s.po.id) || 0;
+                      if (payCount === 0 && costCount === 0) {
+                        return formatCurrency(s.actualPaid, settings);
+                      }
+                      const tip =
+                        payCount > 0
+                          ? `View ${payCount} matching payment(s) in Payment Register${costCount > 0 ? ` (${costCount} linked cost(s) also in Other Costs)` : ''}`
+                          : `View ${costCount} linked cost(s) in Other Project Costs`;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => openPoPaidDrill(s.po)}
+                          className="font-medium text-emerald-700 underline decoration-dotted hover:text-emerald-900"
+                          title={tip}
+                        >
+                          {formatCurrency(s.actualPaid, settings)}
+                        </button>
+                      );
+                    })()}
+                  </td>
                   <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-700">{formatCurrency(s.outstandingAmount, settings)}</td>
                   <td className="px-3 py-2">
                     <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">

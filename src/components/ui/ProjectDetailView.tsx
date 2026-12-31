@@ -1,7 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, FileText, Plus, ReceiptText, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, FileText, Pencil, Plus, ReceiptText, XCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { CommercialProject, CommercialProjectStatus, MarginBasisMode } from '../../types';
+import type {
+  CommercialProject,
+  CommercialProjectStatus,
+  MarginBasisMode,
+  PaymentRecord,
+  PurchaseOrder,
+} from '../../types';
 import {
   computeProjectCommercials,
   getPaymentAllocationSum,
@@ -10,7 +16,9 @@ import {
 } from '../../utils/commercialCalculations';
 import { formatCurrency, formatDateShort, nowIso } from '../../utils/formatters';
 import { exportProjectCommercialSummaryPdf } from '../../services/commercialPdfService';
+import { setPoDrillFilter } from '../../utils/poDrillLink';
 import { PaymentRequestModal } from './PaymentRequestModal';
+import { EditPaymentModal, EditPoModal } from './CommercialEditModals';
 
 type DetailTab =
   | 'overview'
@@ -28,13 +36,17 @@ interface ProjectDetailViewProps {
 
 export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, onBack }) => {
   const {
+    commercialProjects,
     purchaseOrders,
     payments,
     otherCosts,
     paymentRequests,
     settings,
+    canEdit,
     setRoute,
     saveCommercialProject,
+    savePurchaseOrder,
+    savePayment,
   } = useApp();
 
   const handleToggleStatus = async () => {
@@ -50,6 +62,55 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
   const [marginMode, setMarginMode] = useState<MarginBasisMode>('po_plus_additional');
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [prPoIds, setPrPoIds] = useState<string[]>([]);
+  const [editingPo, setEditingPo] = useState<PurchaseOrder | null>(null);
+  const [editingPayment, setEditingPayment] = useState<PaymentRecord | null>(null);
+
+  const poMap = useMemo(() => new Map(purchaseOrders.map((p) => [p.id, p])), [purchaseOrders]);
+
+  const paymentCountByPo = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of payments) {
+      const seen = new Set<string>();
+      for (const a of p.allocations || []) {
+        if (a.poId && !seen.has(a.poId)) {
+          seen.add(a.poId);
+          map.set(a.poId, (map.get(a.poId) || 0) + 1);
+        }
+      }
+    }
+    return map;
+  }, [payments]);
+
+  const costCountByPo = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of otherCosts) {
+      if (c.linkedPoId) map.set(c.linkedPoId, (map.get(c.linkedPoId) || 0) + 1);
+    }
+    return map;
+  }, [otherCosts]);
+
+  const vendorOptions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const p of payments) {
+      const name = (p.vendorName || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (!byKey.has(key)) byKey.set(key, name);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b));
+  }, [payments]);
+
+  const openPoPaidDrill = (po: PurchaseOrder) => {
+    const payCount = paymentCountByPo.get(po.id) || 0;
+    const costCount = costCountByPo.get(po.id) || 0;
+    if (payCount > 0) {
+      setPoDrillFilter('comm_payments', { poId: po.id, poNumber: po.poNumber });
+      setRoute('comm_payments');
+    } else if (costCount > 0) {
+      setPoDrillFilter('comm_costs', { poId: po.id, poNumber: po.poNumber });
+      setRoute('comm_costs');
+    }
+  };
 
   const summary = useMemo(
     () =>
@@ -284,31 +345,65 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
                 {summary.poSnapshots.length === 0 ? (
                   <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400">No POs linked to this project.</td></tr>
                 ) : (
-                  summary.poSnapshots.map((s) => (
-                    <tr key={s.po.id}>
+                  summary.poSnapshots.map((s) => {
+                    const payCount = paymentCountByPo.get(s.po.id) || 0;
+                    const costCount = costCountByPo.get(s.po.id) || 0;
+                    const canDrill = payCount > 0 || costCount > 0;
+                    return (
+                    <tr key={s.po.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2 font-medium text-slate-900">{s.po.poNumber}</td>
                       <td className="px-3 py-2 text-slate-700">{s.po.vendorName}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.valueBeforeGst, settings)}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.totalValueInclGst, settings)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{formatCurrency(s.actualPaid, settings)}</td>
-                      <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-700">{formatCurrency(s.outstandingAmount, settings)}</td>
-                      <td className="px-3 py-2 text-slate-600">{s.effectiveStatus}</td>
-                      <td className="px-3 py-2 text-right">
-                        {s.po.status !== 'Cancelled' && (
+                      <td className="px-3 py-2 text-right tabular-nums text-emerald-700">
+                        {canDrill ? (
                           <button
                             type="button"
-                            onClick={() => {
-                              setPrPoIds([s.po.id]);
-                              setPrModalOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-teal-700 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-50"
+                            onClick={() => openPoPaidDrill(s.po)}
+                            className="font-medium text-emerald-700 underline decoration-dotted hover:text-emerald-900"
+                            title={
+                              payCount > 0
+                                ? `View ${payCount} matching payment(s) in Payment Register${costCount > 0 ? ` (${costCount} linked cost(s) also exist)` : ''}`
+                                : `View ${costCount} linked cost(s) in Other Project Costs`
+                            }
                           >
-                            <ReceiptText className="h-3 w-3" /> Request
+                            {formatCurrency(s.actualPaid, settings)}
                           </button>
+                        ) : (
+                          formatCurrency(s.actualPaid, settings)
                         )}
                       </td>
+                      <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-700">{formatCurrency(s.outstandingAmount, settings)}</td>
+                      <td className="px-3 py-2 text-slate-600">{s.effectiveStatus}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingPo(s.po)}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                              title="Edit PO or reassign project"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {s.po.status !== 'Cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrPoIds([s.po.id]);
+                                setPrModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-teal-700 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-50"
+                            >
+                              <ReceiptText className="h-3 w-3" /> Request
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -317,37 +412,75 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
       )}
 
       {tab === 'payments' && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="w-full min-w-[720px] text-left text-xs">
-            <thead className="bg-slate-50 text-[11px] text-slate-600">
-              <tr>
-                <th className="px-3 py-2.5">Ref</th>
-                <th className="px-3 py-2.5">Date</th>
-                <th className="px-3 py-2.5">Vendor / Payee</th>
-                <th className="px-3 py-2.5">Category</th>
-                <th className="px-3 py-2.5 text-right">Amount</th>
-                <th className="px-3 py-2.5 text-right">Allocated</th>
-                <th className="px-3 py-2.5">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {projPayments.length === 0 ? (
-                <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400">No payments recorded for this project.</td></tr>
-              ) : (
-                projPayments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-3 py-2 font-medium text-slate-900">{p.paymentRef}</td>
-                    <td className="px-3 py-2 text-slate-600">{formatDateShort(p.paymentDate)}</td>
-                    <td className="px-3 py-2 text-slate-700">{p.vendorName}</td>
-                    <td className="px-3 py-2 text-slate-600">{p.category}</td>
-                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatCurrency(p.amount, settings)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{formatCurrency(getPaymentAllocationSum(p), settings)}</td>
-                    <td className="px-3 py-2">{p.status}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+        <div className="space-y-3">
+          <div className="flex justify-end">
+            <button type="button" onClick={() => setRoute('comm_payments')} className="text-xs font-medium text-teal-700 hover:underline">
+              Manage in Payment Register →
+            </button>
+          </div>
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="bg-slate-50 text-[11px] text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">Ref</th>
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Vendor / Payee</th>
+                  <th className="px-3 py-2.5">Category</th>
+                  <th className="px-3 py-2.5">Allocated PO(s)</th>
+                  <th className="px-3 py-2.5 text-right">Amount</th>
+                  <th className="px-3 py-2.5 text-right">Allocated</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {projPayments.length === 0 ? (
+                  <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-400">No payments recorded for this project.</td></tr>
+                ) : (
+                  projPayments.map((p) => (
+                    <tr key={p.id} className={p.status === 'Reversed' ? 'bg-slate-50/70 text-slate-400' : 'hover:bg-slate-50'}>
+                      <td className="px-3 py-2 font-medium text-slate-900">{p.paymentRef}</td>
+                      <td className="px-3 py-2 text-slate-600">{formatDateShort(p.paymentDate)}</td>
+                      <td className="px-3 py-2 text-slate-700">{p.vendorName}</td>
+                      <td className="px-3 py-2 text-slate-600">{p.category}</td>
+                      <td className="px-3 py-2 text-[11px] text-slate-600">
+                        {(p.allocations || []).length === 0
+                          ? <span className="text-slate-400">Unallocated</span>
+                          : p.allocations.map((a) => `${poMap.get(a.poId)?.poNumber || a.poId} (${formatCurrency(a.amount, settings)})`).join(', ')}
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatCurrency(p.amount, settings)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-600">{formatCurrency(getPaymentAllocationSum(p), settings)}</td>
+                      <td className="px-3 py-2">
+                        <span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                          p.status === 'Posted'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : p.status === 'Reversed'
+                              ? 'bg-red-50 text-red-700'
+                              : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          {p.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => setEditingPayment(p)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                            title="Edit payment or reassign project"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">View only</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -400,16 +533,38 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {summary.poSnapshots.map((s) => (
+              {summary.poSnapshots.map((s) => {
+                const payCount = paymentCountByPo.get(s.po.id) || 0;
+                const costCount = costCountByPo.get(s.po.id) || 0;
+                const canDrill = payCount > 0 || costCount > 0;
+                return (
                 <tr key={s.po.id}>
                   <td className="px-3 py-2 font-medium text-slate-900">{s.po.poNumber}</td>
                   <td className="px-3 py-2">{s.po.vendorName}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(s.totalValueInclGst, settings)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{formatCurrency(s.actualPaid, settings)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-emerald-700">
+                    {canDrill ? (
+                      <button
+                        type="button"
+                        onClick={() => openPoPaidDrill(s.po)}
+                        className="font-medium text-emerald-700 underline decoration-dotted hover:text-emerald-900"
+                        title={
+                          payCount > 0
+                            ? `View ${payCount} matching payment(s) in Payment Register`
+                            : `View ${costCount} linked cost(s) in Other Project Costs`
+                        }
+                      >
+                        {formatCurrency(s.actualPaid, settings)}
+                      </button>
+                    ) : (
+                      formatCurrency(s.actualPaid, settings)
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-right font-semibold tabular-nums text-amber-700">{formatCurrency(s.outstandingAmount, settings)}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-slate-500">{formatCurrency(s.priorPendingApprovedRequests, settings)}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -484,6 +639,24 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({ project, o
         onClose={() => setPrModalOpen(false)}
         initialProjectId={project.id}
         initialPoIds={prPoIds}
+      />
+      <EditPoModal
+        po={editingPo}
+        currentProjectId={project.id}
+        projects={commercialProjects}
+        settings={settings}
+        onClose={() => setEditingPo(null)}
+        onSave={savePurchaseOrder}
+      />
+      <EditPaymentModal
+        payment={editingPayment}
+        currentProjectId={project.id}
+        projects={commercialProjects}
+        purchaseOrders={purchaseOrders}
+        vendorOptions={vendorOptions}
+        settings={settings}
+        onClose={() => setEditingPayment(null)}
+        onSave={savePayment}
       />
     </div>
   );
