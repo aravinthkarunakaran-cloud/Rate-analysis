@@ -162,7 +162,7 @@ plan = buildCommercialMasterImportPlan(
 assert.equal(plan.pos[0].isDuplicate, true);
 assert.equal(plan.pos[0].existingId, 'po1');
 assert.equal(plan.pos[0].record.id, 'po1');
-assert.equal(plan.pos[0].record.projectId, 'p1'); // kept existing project
+assert.equal(plan.pos[0].record.projectId, 'p2'); // remapped to sheet project
 assert.ok(plan.pos[0].warnings.some((w) => w.includes('matched by Ref Code')));
 
 // 8b. Same number under several projects: project still disambiguates.

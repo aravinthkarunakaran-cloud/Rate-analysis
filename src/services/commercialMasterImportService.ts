@@ -696,13 +696,14 @@ export function buildCommercialMasterImportPlan(
     if (dup && updating && matchedProj && dup.projectId !== matchedProj.id) {
       const existingProj = virtualProjects.find((p) => p.id === dup.projectId);
       warnings.push(
-        `PO "${poNumber}" matched by Ref Code; sheet project "${projName || projCode}" differs from app project "${existingProj?.projectName || dup.projectId}" — updated in place, kept existing project.`
+        `PO "${poNumber}" matched by Ref Code; sheet project "${projName || projCode}" differs from app project "${existingProj?.projectName || dup.projectId}" — remapped to sheet project.`
       );
     }
-    // Update mode never moves a PO to another project record on an alias
-    // mismatch; the existing project link wins.
+    // Sheet project is authoritative (Master Project Data mapping): in
+    // Update mode a Ref-Code-matched PO is remapped to the sheet project,
+    // fixing alias/duplicate project links. Blank sheet project keeps existing.
     const projectId =
-      updating && dup ? dup.projectId : matchedProj?.id || '';
+      matchedProj?.id || (updating && dup ? dup.projectId : '');
     const vendorName = keepStr(vendorNameRaw, dup?.vendorName);
 
     if (!poNumber) errors.push('PO Number (Ref Code) is required.');
